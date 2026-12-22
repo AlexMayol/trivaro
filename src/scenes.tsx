@@ -2,17 +2,20 @@ import { Environment, Html, Lightformer, Line, OrbitControls, PerspectiveCamera 
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
+import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js'
 import {
-  assemblySteps, buildOpening, buildParts, buildWorktops, cutList, extents, footprint, openingOrigin, origin, WALL_T, wallLength, wallPieces,
-  type Cabinet, type Opening, type Part, type Room, type RoomWall, type V3, type Worktop,
+  assemblySteps, buildOpening, buildParts, buildWorktops, cutList, extents, floorRects, openingOrigin, origin, WALL_T, wallLength, wallPieces,
+  type Cabinet, type Opening, type Part, type Room, type RoomWall, type Service, type V3, type Worktop,
 } from './model.ts'
 import { isTouch, Primitives, type Item, type Pose } from './primitives.tsx'
 import { skinOf } from './skins.ts'
+import { servicePlace, SERVICES } from './services.ts'
 import { snapMove } from './store.ts'
 import { find, FLOORS, WALLS } from './textures.ts'
 import { Walker } from './Walk.tsx'
 
 const MM = 0.001
+RectAreaLightUniformsLib.init()
 
 /** Vertical field of view that keeps the same width in frame when the viewer is narrow, as on a phone. */
 const REF_ASPECT = 1.1
@@ -22,17 +25,17 @@ function useFov(base: number) {
   return Math.min(75, (360 / Math.PI) * Math.atan((Math.tan((base * Math.PI) / 360) * REF_ASPECT) / aspect))
 }
 
-export function Lights({ size, fill }: { size: number; fill: number }) {
+export function Lights({ size, fill, night = false }: { size: number; fill: number; night?: boolean }) {
   return (
     <>
-      <Environment resolution={256} frames={1} environmentIntensity={fill}>
+      <Environment resolution={256} frames={1} environmentIntensity={night ? 0.13 : fill}>
         <color attach="background" args={['#8d949a']} />
         <Lightformer form="rect" intensity={3.2} position={[0, 6, 2]} rotation-x={Math.PI / 2} scale={[9, 7, 1]} />
         <Lightformer form="rect" intensity={2.4} position={[-7, 3, 4]} rotation-y={Math.PI / 2.6} scale={[5, 5, 1]} color="#fff3df" />
         <Lightformer form="rect" intensity={1.6} position={[7, 2.5, 3]} rotation-y={-Math.PI / 2.4} scale={[4, 5, 1]} color="#dfeaff" />
       </Environment>
       <directionalLight
-        key={size} castShadow intensity={2.1} color="#fff4e4" position={[size * 0.55, size * 1.1, size * 1.05]}
+        key={size} castShadow={!night} intensity={night ? 0.06 : 2.1} color={night ? '#9fb6e8' : '#fff4e4'} position={[size * 0.55, size * 1.1, size * 1.05]}
         shadow-mapSize={[2048, 2048]} shadow-bias={-0.0002} shadow-normalBias={0.012} shadow-radius={5}
         shadow-camera-left={-size} shadow-camera-right={size} shadow-camera-top={size} shadow-camera-bottom={-size} shadow-camera-far={size * 5}
       />
@@ -50,10 +53,11 @@ function partsOf(c: Cabinet, t: number) {
 
 const NO_HIGHLIGHT = null
 
-export function KitchenScene({ cabinets, room, top, selected, open, showTop, showWall, instant, walk, opened, onSelect, onOpen, onMove }: {
+export function KitchenScene({ cabinets, room, top, selected, open, showTop, showWall, instant, walk, opened, night = false, onSelect, onOpen, onMove }: {
   cabinets: Cabinet[]; room: Room; top: Worktop; selected: string | null; open: boolean
   showTop: boolean; showWall: boolean; instant?: boolean; onSelect: (id: string | null) => void; onOpen: (id: string) => void
   onMove: (id: string, x: number, z: number) => void
+  night?: boolean // lamps and strips under the wall cabinets instead of daylight
   walk?: boolean // first person: picking reports what to open instead of selecting
   opened?: ReadonlySet<string> // cabinets and openings that do the opposite of `open`
 }) {
@@ -76,6 +80,7 @@ export function KitchenScene({ cabinets, room, top, selected, open, showTop, sho
     }
     return out
   }, [cabinets, room, top, showTop, showWall])
+  const points = useMemo(() => room.services.filter((s) => s.wall === 'floor').map((s) => serviceItem(s, room)), [room])
   const pose = useMemo<Pose>(() => ({ open: open ? 1 : 0, explode: 0, step: null, highlight: NO_HIGHLIGHT, instant, opened }), [open, instant, opened])
 
   const { grab, dragging } = useCabinetDrag(cabinets, room, onMove)
@@ -89,8 +94,7 @@ export function KitchenScene({ cabinets, room, top, selected, open, showTop, sho
     if (i.owner) return i.owner
     const x = p.x / MM + room.w / 2, z = p.z / MM + room.d / 2
     return cabinets.find((c) => {
-      const f = footprint(c, room)
-      return c.kind === 'base' && x >= f.x0 && x <= f.x1 + 1 && z >= f.z0 && z <= f.z1 + 1
+      return c.kind === 'base' && floorRects(c, room).some((f) => x >= f.x0 && x <= f.x1 + 1 && z >= f.z0 && z <= f.z1 + 1)
     })?.id ?? null
   }
 
@@ -106,7 +110,9 @@ export function KitchenScene({ cabinets, room, top, selected, open, showTop, sho
 
   return (
     <>
-      {walk ? <Walker cabinets={cabinets} room={room} /> : <>
+      {night && <NightLights cabinets={showWall ? cabinets : []} room={room} />}
+      {points.length > 0 && <Primitives items={points} pose={pose} onPick={pick} />}
+      {walk ? <Walker cabinets={cabinets} room={room} night={night} /> : <>
         <PerspectiveCamera makeDefault fov={fov} near={0.05} far={60} position={[w * 0.34, 2.6, d / 2 + 4.3]} />
         <OrbitControls makeDefault target={[0.12, 0.98, -0.35]} minDistance={0.8} maxDistance={14} maxPolarAngle={Math.PI / 2 - 0.02} />
       </>}
@@ -123,7 +129,7 @@ export function KitchenScene({ cabinets, room, top, selected, open, showTop, sho
         <primitive object={skinOf(find(FLOORS, room.floorTexture))} attach="material" color={room.floorColor} />
       </mesh>
       {(['back', 'left', 'right', 'front'] as const).map((wall) => (wall !== 'front' || room.front) && (
-        <RoomSide key={wall} wall={wall} room={room} pose={pose} selected={selected} onPick={walk ? pick : (i) => onSelect(i.owner)} onHover={setHover} />
+        <RoomSide key={wall} wall={wall} room={room} pose={pose} selected={selected} night={night} onPick={walk ? pick : (i) => onSelect(i.owner)} onHover={setHover} />
       ))}
     </>
   )
@@ -199,8 +205,8 @@ function useCabinetDrag(cabinets: Cabinet[], room: Room, onMove: (id: string, x:
 }
 
 /** A wall with its doors and windows. Everything hides when the camera is behind it. */
-function RoomSide({ wall, room, pose, selected, onPick, onHover }: {
-  wall: RoomWall; room: Room; pose: Pose; selected: string | null
+function RoomSide({ wall, room, pose, selected, night, onPick, onHover }: {
+  wall: RoomWall; room: Room; pose: Pose; selected: string | null; night: boolean
   onPick: (i: Item, e: ThreeEvent<MouseEvent>) => void; onHover: (id: string | null) => void
 }) {
   const [facing, setFacing] = useState(true)
@@ -217,7 +223,7 @@ function RoomSide({ wall, room, pose, selected, onPick, onHover }: {
       .multiply(new THREE.Matrix4().makeRotationY((at.rot * Math.PI) / 180))
       .scale(new THREE.Vector3(MM, MM, MM))
     return buildOpening(o).map((part): Item => ({ key: `${o.id}/${part.id}`, owner: o.id, part, base, step: 0 }))
-  }), [openings, room])
+  }).concat(room.services.filter((s) => s.wall === wall).map((s) => serviceItem(s, room))), [openings, room, wall])
   if (!facing) return null
   /** Places a rectangle of wall, measured like Opening.x, `back` mm behind the inner face. */
   const plane = (r: { x0: number; x1: number; z0: number; z1: number }, back = 0) => {
@@ -255,7 +261,7 @@ function RoomSide({ wall, room, pose, selected, onPick, onHover }: {
           e.stopPropagation()
           const item = items.find((i) => i.owner === o.id)
           if (item) onPick(item, e)
-        }}><planeGeometry args={p.size} /><Outside o={o} /></mesh>
+        }}><planeGeometry args={p.size} /><Outside o={o} night={night} /></mesh>
       })}
       {items.length > 0 && <Primitives items={items} pose={pose} onPick={onPick} onHover={(i) => onHover(i?.owner ?? null)} />}
       {sel && <OpeningOutline o={sel} room={room} />}
@@ -264,7 +270,64 @@ function RoomSide({ wall, room, pose, selected, onPick, onHover }: {
 }
 
 /** What shows through an opening: daylight behind glass, a dim passage behind a solid door. */
-const Outside = ({ o }: { o: Opening }) => <meshBasicMaterial toneMapped={false} color={o.type === 'window' || o.glass ? '#dcebf4' : '#8f9694'} />
+const Outside = ({ o, night }: { o: Opening; night: boolean }) => <meshBasicMaterial toneMapped={false} color={o.type === 'window' || o.glass ? (night ? '#141c2c' : '#dcebf4') : night ? '#2c2f30' : '#8f9694'} />
+
+/** Small plate that marks a service point. */
+function serviceItem(s: Service, room: Room): Item {
+  const at = servicePlace(s, room), pipe = s.type === 'water' || s.type === 'drain' || s.type === 'vent' || s.type === 'gas', d = s.type === 'vent' ? 150 : pipe ? 40 : 82
+  const base = new THREE.Matrix4().makeTranslation((at.x - room.w / 2) * MM, s.h * MM, (at.z - room.d / 2) * MM)
+    .multiply(new THREE.Matrix4().makeRotationY((at.rot * Math.PI) / 180)).scale(new THREE.Vector3(MM, MM, MM))
+  const flat = s.wall === 'floor'
+  return {
+    key: s.id, owner: s.id, base, step: 0,
+    part: { id: s.id, name: SERVICES[s.type].name, step: 'finish', shape: pipe ? (flat ? 'cylY' : 'cylZ') : 'box', size: flat ? [d, 12, d] : [d, d, 12], pos: flat ? [0, 6, 0] : [0, 0, 6], explode: [0, 0, 0], color: pipe ? SERVICES[s.type].color : '#f7f6f2', surface: 'matte' },
+  }
+}
+
+/** Ceiling lamps, and light strips under each stretch of wall cabinets. */
+function NightLights({ cabinets, room }: { cabinets: Cabinet[]; room: Room }) {
+  const lamps = useMemo(() => {
+    const [nx, nz] = [Math.min(2, Math.ceil(room.w / 2600)), Math.min(2, Math.ceil(room.d / 2600))]
+    return Array.from({ length: nx * nz }, (_, i) => [((((i % nx) + 0.5) / nx) * room.w - room.w / 2) * MM, (((Math.floor(i / nx) + 0.5) / nz) * room.d - room.d / 2) * MM])
+  }, [room.w, room.d])
+  const strips = useMemo(() => {
+    const out: { x0: number; z0: number; x1: number; z1: number; y: number }[] = []
+    for (const c of cabinets) {
+      if (c.kind !== 'wall' || c.zones.some((z) => z.type === 'hood')) continue
+      for (const f of floorRects(c, room)) {
+        const near = out.find((o) => o.y === c.elevation && f.x0 <= o.x1 + 5 && f.x1 >= o.x0 - 5 && f.z0 <= o.z1 + 5 && f.z1 >= o.z0 - 5 && ((Math.abs(f.x0 - o.x0) < 5 && Math.abs(f.x1 - o.x1) < 5) || (Math.abs(f.z0 - o.z0) < 5 && Math.abs(f.z1 - o.z1) < 5)))
+        if (near) Object.assign(near, { x0: Math.min(near.x0, f.x0), z0: Math.min(near.z0, f.z0), x1: Math.max(near.x1, f.x1), z1: Math.max(near.z1, f.z1) })
+        else out.push({ ...f, y: c.elevation })
+      }
+    }
+    return out.slice(0, 6) // each one costs time in every pixel
+  }, [cabinets, room])
+  return (
+    <>
+      {lamps.map(([x, z], i) => <Lamp key={`${lamps.length}-${i}`} x={x} y={(room.h - 40) * MM} z={z} power={26 / lamps.length} />)}
+      {strips.map((s, i) => {
+        const alongX = s.x1 - s.x0 >= s.z1 - s.z0, l = (alongX ? s.x1 - s.x0 : s.z1 - s.z0) * MM - 0.06
+        return (
+          <group key={i} position={[((s.x0 + s.x1) / 2 - room.w / 2) * MM, s.y * MM - 0.004, ((s.z0 + s.z1) / 2 - room.d / 2) * MM]} rotation-y={alongX ? 0 : Math.PI / 2}>
+            <rectAreaLight args={['#ffd9a3', 22, l, 0.03]} rotation-x={-Math.PI / 2} />
+            <mesh><boxGeometry args={[l, 0.006, 0.014]} /><meshBasicMaterial color="#ffe3b8" toneMapped={false} /></mesh>
+          </group>
+        )
+      })}
+    </>
+  )
+}
+
+function Lamp({ x, y, z, power }: { x: number; y: number; z: number; power: number }) {
+  const light = useRef<THREE.SpotLight>(null!)
+  useLayoutEffect(() => { light.current.target.position.set(x, 0, z); light.current.target.updateMatrixWorld() }, [x, z])
+  return (
+    <>
+      <spotLight ref={light} castShadow position={[x, y - 0.05, z]} color="#ffe2bd" intensity={power} angle={1.35} penumbra={1} decay={1.6} shadow-mapSize={[1024, 1024]} shadow-bias={-0.0004} shadow-normalBias={0.02} shadow-radius={6} />
+      <mesh position={[x, y + 0.03, z]}><cylinderGeometry args={[0.09, 0.09, 0.02, 32]} /><meshBasicMaterial color="#fff1dc" toneMapped={false} /></mesh>
+    </>
+  )
+}
 
 function OpeningOutline({ o, room }: { o: Opening; room: Room }) {
   const at = openingOrigin(o, room)

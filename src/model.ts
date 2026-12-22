@@ -13,7 +13,7 @@ export type Finish = 'matte' | 'gloss' | 'wood'
 export type Surface = Finish | 'metal' | 'glass' | `top-${string}` // worktop materials, by id
 export type ZoneType =
   | 'door' | 'drawer' | 'open' | 'fixed'
-  | 'oven' | 'microwave' | 'fridge' | 'dishwasher' | 'hood'
+  | 'oven' | 'microwave' | 'fridge' | 'dishwasher' | 'hood' | 'pullout' | 'bins'
 export type HandleType = 'bar' | 'knob' | 'cup' | 'gola' | 'none'
 
 export interface Zone {
@@ -46,7 +46,8 @@ export interface Cabinet {
   topMode: 'rails' | 'panel'
   joint: 'confirmat' | 'minifix'
   blind: number
-  blindSide: 'left' | 'right'
+  blindSide: 'left' | 'right' // also the side of the second leg of an L
+  ret: number // L-shaped corner: length of the second leg, measured from the back. 0 for straight cabinets
   fillerL: number
   fillerR: number
   sideL: boolean
@@ -83,11 +84,22 @@ export interface Opening {
   price?: number | null // euros, as entered; empty until someone sets it
 }
 
+export type ServiceType = 'socket' | 'power' | 'switch' | 'light' | 'water' | 'drain' | 'gas' | 'vent'
+export interface Service {
+  id: string; type: ServiceType
+  wall: RoomWall | 'floor'
+  x: number // centre, measured like an opening; room x on the floor
+  z: number // room z, only on the floor
+  h: number // centre above the floor
+  note: string
+}
+
 export interface Room {
   w: number; d: number; h: number
   wallTexture: string; wallColor: string; floorTexture: string; floorColor: string // ids of textures.ts
   front: boolean // whether the entrance side is closed by a wall
   openings: Opening[]
+  services: Service[]
 }
 export interface Worktop { t: number; overhang: number; texture: string; color: string; splash: number; price?: number | null }
 
@@ -114,18 +126,12 @@ export interface Part {
   motion?: Motion
   parent?: string // purely visual detail that belongs to another part
   front?: boolean // hidden by "sin frentes"
-  cut?: { material: string; edges: string; edgeMm: number }
+  cut?: { material: string; edges: string; edgeMm: number; board?: [number, number] } // board: raw size when the piece is not a rectangle
   hw?: { name: string; n: number }
 }
 
 const money = new Intl.NumberFormat('es', { style: 'currency', currency: 'EUR', useGrouping: 'always' })
 export const euros = (v: number) => money.format(v)
-
-/** Sum of every price entered, and how many cabinets still have none. */
-export function budget(cabinets: Cabinet[], room: Room, top: Worktop) {
-  const cents = [...cabinets, ...room.openings, top].reduce((s, i) => s + Math.round((i.price ?? 0) * 100), 0)
-  return { total: cents / 100, missing: cabinets.filter((c) => c.price == null).length }
-}
 
 export const GAP = 3 // reveal between fronts
 const GROOVE = 8 // groove depth for the back panel
@@ -140,9 +146,13 @@ export const round1 = (v: number) => Math.round(v * 10) / 10
 
 // ───────────────────────────── geometry of the cabinet as a whole
 
-export function extents(c: Cabinet) {
+/** An L has no fillers, end panels or blind part. */
+const bare = (c: Cabinet): Cabinet => (c.ret > 0 ? { ...c, fillerL: 0, fillerR: 0, sideL: false, sideR: false, backPanel: false, blind: 0, equipment: 'none' } : c)
+
+export function extents(cabinet: Cabinet) {
+  const c = bare(cabinet)
   const w = c.w + c.fillerL + c.fillerR + (c.sideL ? c.frontT : 0) + (c.sideR ? c.frontT : 0)
-  const d = c.d + c.frontT + (c.backPanel ? c.frontT : 0)
+  const d = Math.max(c.ret, c.d + c.frontT + (c.backPanel ? c.frontT : 0))
   const legs = c.kind === 'wall' ? 0 : c.plinth
   const y0 = c.kind === 'wall' ? c.elevation : 0
   return { w, d, h: legs + c.h, y0, legs }
@@ -160,6 +170,13 @@ export function footprint(c: Cabinet, room: Room): Rect {
   const x0 = c.wall === 'left' ? 0 : c.wall === 'right' ? room.w - fw : c.x
   const z0 = c.wall === 'back' ? 0 : c.wall === 'free' ? c.z : c.x
   return { x0, z0, x1: x0 + fw, z1: z0 + fd }
+}
+
+/** Floor area really taken: two rectangles for an L, one for the rest. */
+export function floorRects(c: Cabinet, room: Room): Rect[] {
+  if (!c.ret) return [footprint(c, room)]
+  const o = origin(c, room), D = c.d + c.frontT
+  return [placeRect(o, { x: 0, z: 0, w: c.w, d: D }), placeRect(o, { x: c.blindSide === 'left' ? 0 : c.w - D, z: D, w: D, d: c.ret - D })]
 }
 
 export const WALL_T = 110
@@ -193,10 +210,11 @@ export function doorSwings(o: Opening, room: Room): { rect: Rect; hinge: [number
 
 /** How a cabinet interferes with an opening, if it does. */
 export function interferes(c: Cabinet, o: Opening, room: Room): 'covers' | 'swing' | null {
-  const e = extents(c), f = footprint(c, room)
+  const e = extents(c)
   if (e.y0 >= o.sill + o.h - EPS || e.y0 + e.h <= o.sill + EPS) return null
-  if (rectsOverlap(f, placeRect(openingOrigin(o, room), { x: 0, z: 0, w: o.w, d: 40 }))) return 'covers'
-  for (const { rect: q, hinge, r } of doorSwings(o, room)) {
+  const rects = floorRects(c, room)
+  if (rects.some((f) => rectsOverlap(f, placeRect(openingOrigin(o, room), { x: 0, z: 0, w: o.w, d: 40 })))) return 'covers'
+  for (const { rect: q, hinge, r } of doorSwings(o, room)) for (const f of rects) {
     if (!rectsOverlap(f, q)) continue
     const dx = Math.max(f.x0 - hinge[0], 0, hinge[0] - f.x1), dz = Math.max(f.z0 - hinge[1], 0, hinge[1] - f.z1)
     if (Math.hypot(dx, dz) < r - EPS) return 'swing'
@@ -238,7 +256,7 @@ const rectsOverlap = (a: Rect, b: Rect) =>
 export function collide(a: Cabinet, b: Cabinet, room: Room) {
   const ea = extents(a), eb = extents(b)
   return ea.y0 < eb.y0 + eb.h - EPS && eb.y0 < ea.y0 + ea.h - EPS
-    && rectsOverlap(footprint(a, room), footprint(b, room))
+    && floorRects(a, room).some((p) => floorRects(b, room).some((q) => rectsOverlap(p, q)))
 }
 
 export function outOfRoom(c: Cabinet, room: Room) {
@@ -292,6 +310,15 @@ export function findSlot(cabs: Cabinet[], c: Cabinet, room: Room): { x: number; 
   return null
 }
 
+/** Free corner of the back wall for an L, turned to suit it. */
+export function findCorner(cabs: Cabinet[], c: Cabinet, room: Room): Pick<Cabinet, 'wall' | 'x' | 'z' | 'blindSide'> | null {
+  for (const p of [{ wall: 'back', x: 0, z: 0, blindSide: 'left' }, { wall: 'back', x: room.w - extents(c).w, z: 0, blindSide: 'right' }] as const) {
+    const t = { ...c, ...p }
+    if (!outOfRoom(t, room) && !cabs.some((o) => o.id !== c.id && collide(t, o, room)) && !room.openings.some((o) => interferes(t, o, room))) return p
+  }
+  return null
+}
+
 /** Zone heights that always add up to the carcass height. */
 export function resolveZones(c: Cabinet): number[] {
   const MIN = 60
@@ -322,7 +349,8 @@ export function hingeCount(h: number) {
   return h <= 900 ? 2 : h <= 1600 ? 3 : h <= 2000 ? 4 : 5
 }
 
-export function buildParts(c: Cabinet, worktopT = 0): Part[] {
+export function buildParts(cabinet: Cabinet, worktopT = 0): Part[] {
+  const c = bare(cabinet), corner = c.ret > 0
   const parts: Part[] = []
   const T = c.board, F = c.frontT
   const { w, h, d } = c
@@ -388,7 +416,7 @@ export function buildParts(c: Cabinet, worktopT = 0): Part[] {
   }
 
   // ── carcass
-  if (!isDishwasher) {
+  if (!isDishwasher && !corner) {
     add('sideL', 'Costado', 'carcass', [xl, y0, sideZ], [T, h, sideD], [-EX, 0, 0], body('1 frontal', h))
     add('sideR', 'Costado', 'carcass', [xl + w - T, y0, sideZ], [T, h, sideD], [EX, 0, 0], body('1 frontal', h))
     add('bottom', 'Base', 'carcass', [ix, y0, sideZ], [innerW, T, sideD], [0, -EY, 0], body('1 frontal', innerW))
@@ -429,7 +457,9 @@ export function buildParts(c: Cabinet, worktopT = 0): Part[] {
   }
 
   // ── legs or wall hangers
-  if (c.kind === 'wall') {
+  if (corner) {
+    // see cornerParts below
+  } else if (c.kind === 'wall') {
     for (const [i, x] of [ix + 2, ix + innerW - 42].entries())
       add(`hang${i}`, 'Colgador regulable', 'support', [x, y0 + h - T - 62, innerZ], [40, 58, 22], [0, 60, 220],
         { ...metal, hw: { name: 'Colgador regulable para mueble alto', n: 1 } })
@@ -512,6 +542,83 @@ export function buildParts(c: Cabinet, worktopT = 0): Part[] {
     }
   }
 
+  // ── L-shaped corner: drawn with the second leg on the left and mirrored if it goes on the right
+  if (corner) {
+    const L = c.ret, D = d, inner = h - T, yb = y0 + T
+    const ell = (id: string, name: string, step: StepKey, y: number, gap: number, explode: V3) => {
+      const front = [w - T - D - gap, L - T - D - gap]
+      const board: [number, number] = [w - 2 * T - 2 * gap, L - 2 * T - 2 * gap]
+      add(id, name, step, [T + gap, y, T + gap], [board[0], T, D - T - gap], explode, { cut: { material: `Tablero cuerpo ${T} mm`, edges: '2 frontales', edgeMm: front[0] + front[1], board } })
+      add(`${id}-r`, name, step, [T + gap, y, D], [D - T - gap, T, front[1]], explode, { parent: id })
+    }
+    const screws = (id: string, y: number, dy: number) => {
+      for (const [i, z] of [60, D / 2, D - 60].entries())
+        add(`${id}-x${i}`, 'Tornillo confirmat 7×50', 'carcass', [w - 50, y - 4, z], [50, 8, 8], [EX + 130, dy, 0], { shape: 'cylX', color: '#8b8f92', surface: 'metal', hw: { name: 'Tornillo confirmat 7×50', n: 1 } })
+      for (const [i, x] of [60, D / 2, D - 60].entries())
+        add(`${id}-z${i}`, 'Tornillo confirmat 7×50', 'carcass', [x, y - 4, L - 50], [8, 8, 50], [0, dy, EX + 130], { shape: 'cylZ', color: '#8b8f92', surface: 'metal', hw: { name: 'Tornillo confirmat 7×50', n: 1 } })
+    }
+    add('sideR', 'Costado', 'carcass', [w - T, y0, 0], [T, h, D], [EX, 0, 0], body('1 frontal', h))
+    add('sideL', 'Costado', 'carcass', [0, y0, L - T], [D, h, T], [0, 0, EX], body('1 frontal', h))
+    ell('bottom', 'Base en L', 'carcass', y0, 0, [0, -EY, 0])
+    screws('bottom', y0 + T / 2, -EY)
+    add('back', 'Panel trasero', 'back', [0, y0, 0], [w - T, h, T], [0, 0, -EZ], body('No lleva', 0))
+    add('back2', 'Panel trasero', 'back', [0, y0, T], [T, h, L - 2 * T], [-EZ, 0, 0], body('No lleva', 0))
+    if (c.topMode === 'panel') { ell('top', 'Tapa en L', 'top', y0 + h - T, 0, [0, EY, 0]); screws('top', y0 + h - T / 2, EY) } else {
+      add('railF', 'Travesaño superior', 'top', [D, y0 + h - T, D - 100], [w - T - D, T, 100], [0, EY, 0], body('1 frontal', w - T - D))
+      add('railB', 'Travesaño superior', 'top', [D - 100, y0 + h - T, D - 100], [100, T, L - T - D + 100], [0, EY, 0], body('1 frontal', L - T - D + 100))
+    }
+    if (c.kind === 'wall') {
+      for (const [i, min] of ([[w - T - 60, 0, T], [T, 0, L - T - 60]] as V3[]).entries())
+        add(`hang${i}`, 'Colgador regulable', 'support', [min[0], y0 + h - T - 62, min[2]], i ? [22, 58, 40] : [40, 58, 22], [0, 60, 0], { ...metal, hw: { name: 'Colgador regulable para mueble alto', n: 1 } })
+    } else if (y0 > 0) {
+      for (const [i, [x, z]] of [[60, 60], [w - 60, 60], [w - 60, D - 70], [60, L - 60], [D - 70, L - 60], [D - 70, D - 70]].entries())
+        add(`leg${i}`, 'Pata regulable', 'support', [x - 22, 0, z - 22], [44, y0, 44], [0, -EY - 130, 0], { shape: 'cylY', color: '#2b2d2f', surface: 'matte', hw: { name: `Pata regulable ${y0} mm`, n: 1 } })
+      const mat: Extra = { color: c.plinthColor, surface: 'matte' }
+      add('plinth', 'Zócalo', 'finish', [D - 60, 0, D - 60], [w - D + 60, y0 - 4, 16], [0, -EY - 40, EZ * 0.8], { ...mat, cut: { material: 'Zócalo 16 mm', edges: '1 superior', edgeMm: w - D + 60 } })
+      add('plinth2', 'Zócalo', 'finish', [D - 60, 0, D - 44], [16, y0 - 4, L - D + 44], [EZ * 0.8, -EY - 40, 0], { ...mat, cut: { material: 'Zócalo 16 mm', edges: '1 superior', edgeMm: L - D + 44 } })
+    }
+    const n = c.zones[0]?.shelves ?? 0
+    for (let k = 0; k < n; k++) {
+      const y = yb + ((k + 1) * (inner - T - n * T)) / (n + 1) + k * T, dy = (k - (n - 1) / 2) * 60
+      ell(`z0-sh${k}`, 'Balda en L', 'shelves', y, 1, [0, dy, 0])
+      for (const [i, [x, z]] of [[w - T - 10, 60], [w - T - 10, D - 60], [60, T - 6], [60, L - T - 10], [D - 60, L - T - 10]].entries())
+        add(`z0-sh${k}-p${i}`, 'Soporte de balda', 'shelves', [x, y - 5, z], [5, 5, 16], [0, dy, 0], { ...metal, shape: 'cylZ', hw: { name: 'Soporte de balda Ø5 mm', n: 1 } })
+    }
+    // Two leaves meet at the inner corner; the first one covers the joint
+    const glass = c.zones[0]?.glass ?? false, gola = H.type === 'gola' ? GOLA : 0, golaLow = floorY + y0 + h / 2 > 1250
+    const fy = y0 + GAP / 2 + (golaLow ? gola : 0), fh = h - GAP - gola
+    const ax = D + 1, aw = w - GAP / 2 - ax, bz = D + F + GAP, bl = L - GAP / 2 - bz
+    const outA: V3 = [60, 0, EZ + 160], outB: V3 = [EZ + 160, 0, 60]
+    const turnA: Motion = { type: 'hinge', axis: 'y', pivot: [ax + aw, 0, D], angle: 100 }, turnB: Motion = { type: 'hinge', axis: 'y', pivot: [D, 0, bz + bl], angle: -100 }
+    frontPanel('z0-d0', 'Puerta', ax, fy, aw, fh, outA, turnA, glass)
+    handle('z0-d0-h', ax, fy, aw, fh, 'vertical', 'left', outA, turnA)
+    // The second leaf is the same panel turned a quarter: built flat, then swapped onto the other leg
+    const from = parts.length
+    frontPanel('ret-d', 'Puerta', bz, fy, bl, fh, [outB[2], 0, outB[0]], undefined, glass)
+    for (const p of parts.slice(from)) {
+      p.pos = [p.pos[2], p.pos[1], p.pos[0]]
+      p.size = [p.size[2], p.size[1], p.size[0]]
+      p.explode = [p.explode[2], p.explode[1], p.explode[0]]
+      p.motion = turnB
+    }
+    if (gola) {
+      const y = golaLow ? y0 : y0 + h - GOLA, o: Extra = { color: H.color, surface: 'metal' }
+      add('z0-gola', 'Perfil gola', 'handles', [ax, y, D - 1], [aw, GOLA, 5], [0, 0, EZ * 0.6], { ...o, hw: { name: `Perfil gola ${round1(aw)} mm`, n: 1 } })
+      add('ret-gola', 'Perfil gola', 'handles', [D - 1, y, bz], [5, GOLA, bl], [EZ * 0.6, 0, 0], { ...o, hw: { name: `Perfil gola ${round1(bl)} mm`, n: 1 } })
+    }
+    const count = hingeCount(fh), m = Math.min(100, fh / 4)
+    for (let k = 0; k < count; k++) {
+      const y = fy + m + (k * (fh - 2 * m)) / (count - 1), hw = { name: 'Bisagra de cazoleta 35 mm', n: 1 }
+      add(`z0-d0-b${k}`, hw.name, 'fronts', [ax + aw - 39.5, y - 17.5, D - 3], [35, 35, 12], outA, { ...metal, shape: 'cylZ', motion: turnA, front: true, hw })
+      add(`ret-d-b${k}`, hw.name, 'fronts', [D - 3, y - 17.5, bz + bl - 39.5], [12, 35, 35], outB, { ...metal, shape: 'cylX', motion: turnB, front: true, hw })
+    }
+    if (c.blindSide === 'left') return parts
+    return parts.map((p) => ({
+      ...p, pos: [w - p.pos[0], p.pos[1], p.pos[2]], explode: [-p.explode[0], p.explode[1], p.explode[2]],
+      ...(p.motion?.type === 'hinge' && { motion: { ...p.motion, angle: -p.motion.angle, pivot: [w - p.motion.pivot[0], p.motion.pivot[1], p.motion.pivot[2]] } }),
+    }))
+  }
+
   // ── zones, top to bottom
   const drawersTotal = c.zones.filter((z) => z.type === 'drawer').length
   let drawerNo = 0
@@ -538,7 +645,7 @@ export function buildParts(c: Cabinet, worktopT = 0): Part[] {
     }
 
     // Front area of this zone. A gola profile takes a strip off the opening edge.
-    const hasFront = zone.type === 'door' || zone.type === 'drawer' || zone.type === 'fridge'
+    const hasFront = zone.type === 'door' || zone.type === 'drawer' || zone.type === 'fridge' || zone.type === 'pullout' || zone.type === 'bins'
     const gola = H.type === 'gola' && hasFront
     const golaLow = floorY + (zt + zb) / 2 > 1250
     const fy = zb + GAP / 2 + (gola && golaLow ? GOLA : 0)
@@ -650,6 +757,34 @@ export function buildParts(c: Cabinet, worktopT = 0): Part[] {
         frontPanel(`${id}-f`, `Frente de ${n}`, fx0 + GAP / 2, fy, fw - GAP, fh, explode, motion)
         handle(`${id}-h`, fx0 + GAP / 2, fy, fw - GAP, fh, 'horizontal', null, explode, motion)
         drawerNo++
+        break
+      }
+
+      case 'pullout':
+      case 'bins': {
+        const bins = zone.type === 'bins'
+        const nl = clamp(Math.floor((innerD - 10) / 50) * 50, 100, 600), bz = zf - nl
+        const motion: Motion = { type: 'slide', dist: nl * 0.75 }
+        const ex: V3 = [0, sy, nl + 160], out: V3 = [0, sy, nl + 420]
+        const x = ix + 14, bw = innerW - 28, base = ib + 24
+        const name = bins ? 'Carro de cubos de reciclaje' : 'Carro extraíble con cestas'
+        const wire = { ...metal, motion, parent: id }
+        add(id, name, 'drawers', [x, base, bz], [bw, 12, nl], ex, { ...metal, motion, hw: { name: `${name} para hueco de ${Math.round(innerW)} mm`, n: 1 } })
+        if (bins) {
+          const n = clamp(Math.floor(nl / 230), 1, 3), l = (nl - 20) / n
+          for (let k = 0; k < n; k++)
+            add(`${id}-c${k}`, '', 'drawers', [x + 12, base + 12, bz + 8 + k * l], [bw - 24, Math.min(ih - 90, 420), l - 8], ex, { color: ['#5f6668', '#7c8a5a', '#54708a'][k], surface: 'matte', motion, parent: id })
+        } else {
+          for (const [k, z] of [bz + 2, zf - 14].entries()) add(`${id}-u${k}`, '', 'drawers', [x + bw / 2 - 6, base + 12, z], [12, ih - 60, 12], ex, wire)
+          const n = clamp(Math.round(ih / 340), 2, 6), gap = (ih - 80) / n
+          for (let k = 0; k < n; k++) {
+            const y = base + (k ? k * gap : 14)
+            if (k) add(`${id}-t${k}`, '', 'drawers', [x, y, bz], [bw, 8, nl], ex, wire)
+            for (const [q, px] of [x, x + bw - 5].entries()) add(`${id}-s${k}${q}`, '', 'drawers', [px, y + 50, bz], [5, 5, nl], ex, wire)
+          }
+        }
+        frontPanel(`${id}-f`, bins ? 'Frente de cubos' : 'Frente extraíble', fx0 + GAP / 2, fy, fw - GAP, fh, out, motion)
+        handle(`${id}-h`, fx0 + GAP / 2, fy, fw - GAP, fh, 'horizontal', null, out, motion)
         break
       }
 
@@ -780,7 +915,7 @@ export function cutList(parts: Part[], frontT = 0): CutRow[] {
   const rows = new Map<string, CutRow>()
   for (const p of parts) {
     if (!p.cut) continue
-    const s = [...p.size].sort((a, b) => b - a).map(round1)
+    const s = (p.cut.board ? [...p.cut.board, Math.min(...p.size)] : [...p.size]).sort((a, b) => b - a).map(round1)
     // Milled fronts are cut from the full board
     const t = p.cut.material.startsWith('Tablero frente') && frontT ? frontT : s[2]
     const key = [p.name, p.cut.material, s[0], s[1], t].join('|')
@@ -855,18 +990,25 @@ export interface Run { rect: Rect; rot: Rot; wall: Wall; y: number; cabs: Cabine
 /** Merges touching base cabinets into continuous worktops. */
 export function worktopRuns(cabs: Cabinet[], room: Room, top: Worktop): Run[] {
   const runs: Run[] = []
-  const bases = cabs.filter((c) => c.kind === 'base').map((c) => ({ c, f: footprint(c, room), rot: rotOf(c), y: extents(c).h }))
-  const groups = Map.groupBy(bases, ({ c, f, rot, y }) => [c.wall, y, rot, rot === 0 ? f.z0 : rot === 90 ? f.x0 : rot === 180 ? f.z1 : f.x1].join())
+  const bases = cabs.filter((c) => c.kind === 'base').flatMap((c) => {
+    const y = extents(c).h, rot = rotOf(c), [f, leg] = floorRects(c, room)
+    if (!leg) return [{ c, f, rot, y, wall: c.wall }]
+    // The second leg of an L goes with the cabinets of the wall it runs along
+    const turned = ((rot + (c.blindSide === 'left' ? 90 : 270)) % 360) as Rot
+    const wall: Wall = turned === 90 && leg.x0 < 5 ? 'left' : turned === 270 && leg.x1 > room.w - 5 ? 'right' : turned === 0 && leg.z0 < 5 ? 'back' : 'free'
+    return [{ c, f, rot, y, wall: c.wall }, { c, f: leg, rot: turned, y, wall }]
+  })
+  const groups = Map.groupBy(bases, ({ wall, f, rot, y }) => [wall, y, rot, rot === 0 ? f.z0 : rot === 90 ? f.x0 : rot === 180 ? f.z1 : f.x1].join())
   for (const list of groups.values()) {
     const [a, b] = list[0].rot % 180 ? (['z0', 'z1'] as const) : (['x0', 'x1'] as const)
     list.sort((p, q) => p.f[a] - q.f[a])
     let run: Run | null = null
-    for (const { c, f, rot, y } of list) {
+    for (const { c, f, rot, y, wall } of list) {
       if (run && f[a] - run.rect[b] <= 3) {
         const r: Rect = run.rect
         run.rect = { x0: Math.min(r.x0, f.x0), z0: Math.min(r.z0, f.z0), x1: Math.max(r.x1, f.x1), z1: Math.max(r.z1, f.z1) }
         run.cabs.push(c)
-      } else runs.push((run = { rect: { ...f }, rot, wall: c.wall, y, cabs: [c] }))
+      } else runs.push((run = { rect: { ...f }, rot, wall, y, cabs: [c] }))
     }
   }
   for (const { rect: r, rot } of runs) {
@@ -879,6 +1021,11 @@ export function worktopRuns(cabs: Cabinet[], room: Room, top: Worktop): Run[] {
   for (const s of runs.filter((r) => r.wall === 'left' || r.wall === 'right'))
     for (const k of runs.filter((r) => r.wall === 'back' && r.y === s.y))
       if (k.rect.x0 < s.rect.x1 && s.rect.x0 < k.rect.x1 && Math.abs(s.rect.z0 - k.rect.z1) < 120) s.rect.z0 = k.rect.z1
+      // An L on the side wall reaches the back one: there the back run gives way
+      else if (s.rect.z0 < k.rect.z1 && k.rect.z0 < s.rect.z1) {
+        if (s.wall === 'left' && Math.abs(k.rect.x0 - s.rect.x1) < 120) k.rect.x0 = s.rect.x1
+        if (s.wall === 'right' && Math.abs(k.rect.x1 - s.rect.x0) < 120) k.rect.x1 = s.rect.x0
+      }
   return runs
 }
 
@@ -1017,8 +1164,7 @@ const PORCH = 2000 // how far one can step back through an open entrance
 function blockers(cabs: Cabinet[], room: Room, p: { x: number; z: number }) {
   return cabs.filter((c) => {
     if (c.kind === 'wall' && c.elevation > EYE + 100) return false
-    const f = footprint(c, room)
-    return p.x > f.x0 - BODY && p.x < f.x1 + BODY && p.z > f.z0 - BODY && p.z < f.z1 + BODY
+    return floorRects(c, room).some((f) => p.x > f.x0 - BODY && p.x < f.x1 + BODY && p.z > f.z0 - BODY && p.z < f.z1 + BODY)
   })
 }
 

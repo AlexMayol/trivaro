@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { FRONT_SWATCHES, HANDLE_SWATCHES, KIND_LABEL, ZONE_LABEL, zone } from './catalog.ts'
 import { Check, Materials, Num, Pick, Price, Section, Swatches } from './fields.tsx'
-import { extents, findSlot, resolveZones, type Cabinet, type Finish, type Opening, type Room, type RoomWall, type Rot, type Wall, type Zone, type ZoneType } from './model.ts'
+import { SERVICES } from './services.ts'
+import { costOf, topPrice } from './workshop.ts'
+import { extents, findSlot, resolveZones, type Cabinet, type Finish, type Opening, type Room, type RoomWall, type Service, type ServiceType, type Rot, type Wall, type Zone, type ZoneType } from './model.ts'
 import { useStore } from './store.ts'
 import { FLOORS, WALLS as WALL_MATERIALS, WORKTOPS } from './textures.ts'
 
@@ -10,7 +12,7 @@ const FINISHES: [Finish, string][] = [['matte', 'Mate'], ['gloss', 'Brillo'], ['
 export const LIMITS = { base: { h: [300, 1000], d: [250, 900] }, wall: { h: [200, 1400], d: [200, 600] }, tall: { h: [1200, 2700], d: [250, 900] } } as const
 
 export function Inspector({ c }: { c: Cabinet }) {
-  const { patch, applyFinish, cabinets, room, top } = useStore()
+  const { patch, applyFinish, cabinets, room, top, shop } = useStore()
   const set = (p: Partial<Cabinet>) => patch(c.id, p)
   const lim = LIMITS[c.kind]
   const e = extents(c)
@@ -21,13 +23,14 @@ export function Inspector({ c }: { c: Cabinet }) {
         <label htmlFor="cab-name">Nombre</label>
         <input id="cab-name" value={c.name} maxLength={60} onChange={(ev) => set({ name: ev.target.value })} />
       </div>
-      <div className="wide"><Price value={c.price} onChange={(price) => set({ price })} /></div>
+      <div className="wide"><Price value={c.price} auto={shop.auto ? costOf(c, shop).price : null} onChange={(price) => set({ price })} /></div>
 
       <Section title="Medidas">
         <div className="grid3">
-          <Num label="Ancho" value={c.w} min={Math.max(150, c.blind + 150)} max={2400} onChange={(w) => set({ w: w! })} />
+          <Num label="Ancho" value={c.w} min={c.ret ? c.d + c.frontT + 150 : Math.max(150, c.blind + 150)} max={2400} onChange={(w) => set({ w: w! })} />
           <Num label="Alto" value={c.h} min={lim.h[0]} max={lim.h[1]} onChange={(h) => set({ h: h! })} />
           <Num label="Fondo" value={c.d} min={lim.d[0]} max={lim.d[1]} onChange={(d) => set({ d: d! })} />
+          {c.ret > 0 && <Num label="Segundo lado" value={c.ret} min={c.d + c.frontT + 150} max={2000} onChange={(ret) => set({ ret: ret! })} />}
           {c.kind === 'wall'
             ? <Num label="Altura al suelo" value={c.elevation} min={0} max={2600} onChange={(v) => set({ elevation: v! })} />
             : <Num label="Zócalo" value={c.plinth} min={0} max={300} onChange={(v) => set({ plinth: v! })} />}
@@ -36,7 +39,10 @@ export function Inspector({ c }: { c: Cabinet }) {
       </Section>
 
       <Section title="Frentes e interior">
-        <Zones c={c} set={set} />
+        {c.ret > 0 ? <div className="grid2">
+          <Num label="Baldas en L" value={c.zones[0].shelves} max={6} unit="ud" onChange={(v) => set({ zones: [{ ...c.zones[0], shelves: Math.round(v!) }] })} />
+          <Pick label="El segundo lado va a la" value={c.blindSide} options={[['left', 'Izquierda'], ['right', 'Derecha']]} onChange={(blindSide) => set({ blindSide })} />
+        </div> : <Zones c={c} set={set} />}
       </Section>
 
       <Section title="Acabados">
@@ -72,7 +78,7 @@ export function Inspector({ c }: { c: Cabinet }) {
         </div>
       </Section>
 
-      {!isDw && <Section title="Construcción" open={false}>
+      {!isDw && !c.ret && <Section title="Construcción" open={false}>
         <div className="grid2">
           <Pick label="Tablero del cuerpo" value={String(c.board)} options={['16', '18', '19', '22'].map((v) => [v, `${v} mm`] as [string, string])} onChange={(v) => set({ board: Number(v) })} />
           <Pick label="Tablero del frente" value={String(c.frontT)} options={['16', '18', '19', '22'].map((v) => [v, `${v} mm`] as [string, string])} onChange={(v) => set({ frontT: Number(v) })} />
@@ -83,7 +89,7 @@ export function Inspector({ c }: { c: Cabinet }) {
         </div>
       </Section>}
 
-      <Section title="Remates y equipamiento" open={false}>
+      {!c.ret && <Section title="Remates y equipamiento" open={false}>
         {c.kind === 'base' && <Pick label="Sobre la encimera" value={c.equipment} options={[['none', 'Nada'], ['sink', 'Fregadero'], ['hob', 'Placa de cocción']]} onChange={(equipment) => set({ equipment })} />}
         <div className="grid2">
           <Num label="Regleta izquierda" value={c.fillerL} max={200} onChange={(v) => set({ fillerL: v! })} />
@@ -94,7 +100,7 @@ export function Inspector({ c }: { c: Cabinet }) {
         <Check label="Costado visto izquierdo" value={c.sideL} onChange={(sideL) => set({ sideL })} />
         <Check label="Costado visto derecho" value={c.sideR} onChange={(sideR) => set({ sideR })} />
         <Check label="Trasera vista" value={c.backPanel} onChange={(backPanel) => set({ backPanel })} />
-      </Section>
+      </Section>}
     </>
   )
 }
@@ -116,6 +122,7 @@ function Zones({ c, set }: { c: Cabinet; set: (p: Partial<Cabinet>) => void }) {
     t === z.type
     || (t === 'dishwasher' ? c.kind === 'base' && c.zones.length === 1
       : t === 'hood' ? c.kind === 'wall'
+        : t === 'pullout' || t === 'bins' ? c.kind !== 'wall'
         : t === 'fridge' ? c.kind !== 'wall'
           : t === 'oven' ? c.kind !== 'wall' : true))
   const free = c.h - c.zones.reduce((s, q) => s + (q.h ?? 60), 0)
@@ -192,7 +199,7 @@ function Elevation({ c, heights, sel, onSel }: { c: Cabinet; heights: number[]; 
 }
 
 export function RoomForm() {
-  const { room, top, setRoom, setTop, reset } = useStore()
+  const { cabinets, room, top, shop, setRoom, setTop, reset } = useStore()
   return (
     <>
       <p className="hint">Selecciona un mueble para configurarlo. Aquí ajustas lo común a toda la cocina.</p>
@@ -219,7 +226,7 @@ export function RoomForm() {
           <Num label="Vuelo frontal" value={top.overhang} min={0} max={400} onChange={(v) => setTop({ overhang: v! })} />
           <Num label="Alto del aplacado" value={top.splash} min={0} max={1500} onChange={(v) => setTop({ splash: v! })} />
         </div>
-        <Price value={top.price} onChange={(price) => setTop({ price })} />
+        <Price value={top.price} auto={shop.auto ? topPrice(cabinets, room, { ...top, price: null }, shop) : null} onChange={(price) => setTop({ price })} />
       </Section>
       <button onClick={reset}>Volver a la cocina de ejemplo</button>
       <p className="hint">Puedes deshacer este cambio.</p>
@@ -270,3 +277,22 @@ export const describeOpening = (o: Opening, room: Room) =>
   `${o.type === 'door' ? 'Puerta' : 'Ventana'}, ${o.w} × ${o.h}${o.wall === 'front' && !room.front ? ', oculta' : ''}`
 
 export const describe = (c: Cabinet) => `${KIND_LABEL[c.kind]}, ${c.w} × ${c.h} × ${c.d}`
+
+/** One water, power or extraction point. */
+export function ServiceForm({ s }: { s: Service }) {
+  const { room, patchService } = useStore()
+  const set = (p: Partial<Service>) => patchService(s.id, p)
+  const floor = s.wall === 'floor'
+  return (
+    <Section title="Punto de instalación">
+      <div className="grid2">
+        <Pick label="Tipo" value={s.type} options={(Object.keys(SERVICES) as ServiceType[]).map((t) => [t, SERVICES[t].name] as const)} onChange={(type) => set({ type })} />
+        <Pick label="Dónde" value={s.wall} options={[...ROOM_WALLS, ['floor', 'En el suelo']] as [Service['wall'], string][]} onChange={(wall) => set({ wall, ...(wall === 'floor' ? { h: 0 } : floor ? { h: 500 } : {}) })} />
+        <Num label={s.wall === 'left' || s.wall === 'right' ? 'Desde el fondo' : 'Desde la izquierda'} value={s.x} max={20000} onChange={(x) => set({ x: x! })} />
+        {floor ? <Num label="Desde el fondo" value={s.z} max={20000} onChange={(z) => set({ z: z! })} /> : <Num label="Altura al suelo" value={s.h} max={room.h} onChange={(h) => set({ h: h! })} />}
+      </div>
+      <div className="field"><label htmlFor="service-note">Para qué es</label><input id="service-note" value={s.note} maxLength={60} onChange={(e) => set({ note: e.target.value })} /></div>
+      <p className="hint">Es una propuesta para hablarla con el instalador. No sustituye al proyecto eléctrico ni de fontanería.</p>
+    </Section>
+  )
+}

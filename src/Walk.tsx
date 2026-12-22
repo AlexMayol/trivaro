@@ -7,12 +7,14 @@ import { entrance, EYE, walk, type Cabinet, type Room } from './model.ts'
 import { isTouch } from './primitives.tsx'
 
 const MM = 0.001
+/** What is beyond the room. */
+export const DAY = '#d3dad9', NIGHT = '#1b2126'
 const SPEED = 1500, RUN = 3000 // mm per second
 const KEYS: Record<string, [right: number, ahead: number]> = {
   KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1], KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0],
 }
 
-export function Walker({ cabinets, room }: { cabinets: Cabinet[]; room: Room }) {
+export function Walker({ cabinets, room, night }: { cabinets: Cabinet[]; room: Room; night: boolean }) {
   const { gl, invalidate, setEvents } = useThree()
   const get = useThree((s) => s.get)
   const camera = useRef<THREE.PerspectiveCamera>(null!)
@@ -123,11 +125,11 @@ export function Walker({ cabinets, room }: { cabinets: Cabinet[]; room: Room }) 
       <PerspectiveCamera ref={camera} makeDefault fov={64} near={0.03} far={60} />
       <mesh rotation-x={Math.PI / 2} position-y={room.h * MM}>
         <planeGeometry args={[w, d]} />
-        <meshStandardMaterial color="#f4f3ef" roughness={0.95} emissive="#f4f3ef" emissiveIntensity={0.28} />
+        <meshStandardMaterial color="#f4f3ef" roughness={0.95} emissive="#f4f3ef" emissiveIntensity={night ? 0.1 : 0.28} />
       </mesh>
-      <ambientLight intensity={0.45} />
+      <ambientLight intensity={night ? 0.12 : 0.45} />
       {/* Ground beyond doors and an open entrance, fading into the backdrop */}
-      <fog attach="fog" args={['#d3dad9', Math.max(w, d) + 1, Math.max(w, d) + 11]} />
+      <fog attach="fog" key={String(night)} args={[night ? NIGHT : DAY, Math.max(w, d) + 1, Math.max(w, d) + 11]} />
       <mesh rotation-x={-Math.PI / 2} position-y={-0.01}>
         <circleGeometry args={[40, 48]} />
         <meshStandardMaterial color={room.floorColor} roughness={0.9} />

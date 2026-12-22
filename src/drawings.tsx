@@ -1,7 +1,8 @@
 // Orthographic drawings to scale, projected from the same parts as the 3D view.
 import { useMemo } from 'react'
-import { buildParts, extents, footprint, openingCodes, resolveZones, rotOf, worktopRuns, type Cabinet, type Opening, type Part, type Rect, type Room, type Rot, type RoomWall, type Worktop } from './model.ts'
-import { Chain, Dim, scaleFor, type Span } from './Plan.tsx'
+import { buildParts, extents, footprint, openingCodes, origin, resolveZones, rotOf, worktopRuns, type Cabinet, type Opening, type Part, type Rect, type Room, type Rot, type RoomWall, type Worktop } from './model.ts'
+import { Chain, Dim, scaleFor, touches, type Span } from './Plan.tsx'
+import { serviceCodes, SERVICES } from './services.ts'
 import { codes } from './store.ts'
 
 const INK = '#1c2829'
@@ -118,11 +119,26 @@ export const ELEVATIONS: { key: RoomWall | 'free'; rot: Rot; title: string }[] =
 ]
 type Elevation = (typeof ELEVATIONS)[number]
 const shown = (v: Elevation, cabinets: Cabinet[]) => cabinets.filter((c) => c.wall === v.key && rotOf(c) === v.rot)
+/** An L seen from the wall its second leg runs along: its parts turned to face the viewer, measured along that wall. */
+function sideways(c: Cabinet, room: Room, rot: Rot): Part[] {
+  const o = origin(c, room), a = (o.rot * Math.PI) / 180, cos = Math.round(Math.cos(a)), sin = Math.round(Math.sin(a)), turned = (o.rot - rot) % 180 !== 0
+  return buildParts(c).map((p) => {
+    const x = o.x + p.pos[0] * cos + p.pos[2] * sin, z = o.z - p.pos[0] * sin + p.pos[2] * cos
+    const [u, near] = rot === 0 ? [x, z] : rot === 90 ? [room.d - z, x] : rot === 180 ? [room.w - x, room.d - z] : [z, room.w - x]
+    return {
+      ...p, motion: undefined, pos: [u, p.pos[1], near], size: turned ? [p.size[2], p.size[1], p.size[0]] : p.size,
+      shape: turned && p.shape === 'cylX' ? 'cylZ' : turned && p.shape === 'cylZ' ? 'cylX' : p.shape,
+    }
+  })
+}
+const legsOf = (v: Elevation, cabinets: Cabinet[], room: Room) => cabinets.filter((c) => c.ret > 0 && c.wall !== v.key && v.key !== 'front' && touches(footprint(c, room), v.key, room))
+const servicesOf = (v: Elevation, room: Room) => (v.key === 'free' || (v.key === 'front' && !room.front) ? [] : room.services.filter((s) => s.wall === v.key))
 const openingsOf = (v: Elevation, room: Room): Opening[] => (v.key === 'front' && !room.front ? [] : room.openings.filter((o) => o.wall === v.key))
-export const hasContent = (v: Elevation, cabinets: Cabinet[], room: Room) => shown(v, cabinets).length + openingsOf(v, room).length > 0
+export const hasContent = (v: Elevation, cabinets: Cabinet[], room: Room) => shown(v, cabinets).length + openingsOf(v, room).length + legsOf(v, cabinets, room).length > 0
+export const hasServices = (v: Elevation, room: Room) => servicesOf(v, room).length > 0
 
 /** One wall (or island side) seen straight on, with every height. */
-export function WallElevation({ view, cabinets, room, top }: { view: Elevation; cabinets: Cabinet[]; room: Room; top: Worktop }) {
+export function WallElevation({ view, cabinets, room, top, services = false }: { view: Elevation; cabinets: Cabinet[]; room: Room; top: Worktop; services?: boolean }) {
   const { rot } = view
   const len = rot % 180 ? room.d : room.w
   // Left end of a floor rectangle for someone facing the cabinets
@@ -131,10 +147,15 @@ export function WallElevation({ view, cabinets, room, top }: { view: Elevation; 
   const runs = worktopRuns(cabinets, room, top).filter((r) => r.wall === view.key && r.rot === rot)
   const code = new Map([...codes(cabinets), ...openingCodes(room.openings)])
   const holes = openingsOf(view, room).map((o) => ({ o, u: WALL_ROT[o.wall] === 90 || WALL_ROT[o.wall] === 180 ? len - o.x - o.w : o.x }))
-  const spans = (upper: boolean) => list.filter(({ c }) => (c.kind === 'wall') === upper).map(({ c, u, e }): Span => [u, u + e.w, code.get(c.id)!])
+  const legs = legsOf(view, cabinets, room).map((c) => ({ c, u: along(footprint(c, room)), e: { ...extents(c), w: rot % 180 ? footprint(c, room).z1 - footprint(c, room).z0 : footprint(c, room).x1 - footprint(c, room).x0 }, parts: sideways(c, room, rot) }))
+  const points = services ? servicesOf(view, room).map((s) => ({ s, u: WALL_ROT[s.wall as RoomWall] === 90 || WALL_ROT[s.wall as RoomWall] === 180 ? len - s.x : s.x })) : []
+  const pointCode = serviceCodes(room.services)
+  const spans = (upper: boolean) => [...list, ...legs].filter(({ c }) => (c.kind === 'wall') === upper).map(({ c, u, e }): Span => [u, u + e.w, code.get(c.id)!])
+  const pins = [...new Set([0, ...points.map((p) => Math.round(p.u)), len])].sort((a, b) => a - b)
+  const extra = points.length ? 170 : 0
   const below = [spans(false), holes.map(({ o, u }): Span => [u, u + o.w, code.get(o.id)!])].filter((s) => s.length)
   const levels = [0, room.h, ...list.flatMap(({ c, e }) => [e.y0, e.y0 + e.h, c.kind === 'wall' ? 0 : c.plinth]), ...runs.map((r) => r.y + top.t)]
-  const box = { x: -520, y: -room.h - 240, w: len + 520 + 420, h: room.h + 240 + 210 + below.length * 170 }
+  const box = { x: -520, y: -room.h - 240, w: len + 520 + 420, h: room.h + 240 + 210 + below.length * 170 + extra }
   const n = scaleFor(box.w, box.h, 186, 115)
   const sills = [0, room.h, ...holes.flatMap(({ o }) => [o.sill, o.sill + o.h])]
   return (
@@ -149,23 +170,32 @@ export function WallElevation({ view, cabinets, room, top }: { view: Elevation; 
           </g>
         ))}
         {runs.map((r, i) => <rect key={i} x={along(r.rect)} y={-r.y - top.t} width={rot % 180 ? r.rect.z1 - r.rect.z0 : r.rect.x1 - r.rect.x0} height={top.t} fill={top.color} stroke={INK} strokeWidth={5} />)}
+        {legs.map(({ c, e, parts }) => <g key={c.id} transform={`translate(0 ${-e.y0})`}><Boxes parts={nearestLast(parts)} u={0} v={1} line={3} /></g>)}
         {list.map(({ c, u, e, parts }) => (
           <g key={c.id} transform={`translate(${u} ${-e.y0})`}>
             <Boxes parts={nearestLast(parts)} u={0} v={1} line={3} />
             <HingeMarks parts={parts} line={3} />
           </g>
         ))}
-        {[...list.map(({ c, u, e }) => ({ id: c.id, x: u + e.w / 2, y: e.y0 + e.h / 2 })), ...holes.map(({ o, u }) => ({ id: o.id, x: u + o.w / 2, y: o.sill + o.h / 2 }))].map(({ id, x, y }) => (
+        {[...[...list, ...legs].map(({ c, u, e }) => ({ id: c.id, x: u + e.w / 2, y: e.y0 + e.h / 2 })), ...holes.map(({ o, u }) => ({ id: o.id, x: u + o.w / 2, y: o.sill + o.h / 2 }))].map(({ id, x, y }) => (
           <text key={id} x={x} y={-y + 35} fontSize={100} fontWeight={600} textAnchor="middle" fill={INK} stroke="#fff" strokeWidth={22} paintOrder="stroke">{code.get(id)}</text>
         ))}
         {spans(true).length > 0 && <Chain spans={spans(true)} len={len} axis="x" at={-room.h - 110} />}
         {below.map((s, i) => <Chain key={i} spans={s} len={len} axis="x" at={150 + i * 170} />)}
-        <Dim a={0} b={len} axis="x" at={150 + below.length * 170} color={INK} size={86} />
+        {points.map(({ s, u }) => (
+          <g key={s.id} stroke={SERVICES[s.type].color}>
+            <circle cx={u} cy={-s.h} r={48} fill="#fff" strokeWidth={11} />
+            <text x={u} y={-s.h + 15} fontSize={42} fontWeight={600} textAnchor="middle" fill={SERVICES[s.type].color} stroke="none">{pointCode.get(s.id)}</text>
+            <text x={u} y={-s.h + 115} fontSize={58} fontWeight={500} textAnchor="middle" fill={SERVICES[s.type].color} stroke="#fff" strokeWidth={14} paintOrder="stroke">{Math.round(s.h)}</text>
+          </g>
+        ))}
+        {points.length > 0 && pins.slice(1).map((b, i) => <Dim key={b} a={pins[i]} b={b} axis="x" at={150 + below.length * 170} color="#c2571a" />)}
+        <Dim a={0} b={len} axis="x" at={150 + below.length * 170 + extra} color={INK} size={86} />
         <Levels cuts={levels} at={-150} />
         <Dim a={-room.h} b={0} axis="y" at={-370} color={INK} size={86} />
         {holes.length > 0 && <Levels cuts={sills} at={len + 210} />}
       </svg>
-      <figcaption>Escala 1:{n}. Medidas en mm.</figcaption>
+      <figcaption>Escala 1:{n}. Medidas en mm.{points.length > 0 && ' Bajo cada punto, su altura al suelo.'}</figcaption>
     </figure>
   )
 }

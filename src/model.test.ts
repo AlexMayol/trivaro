@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { defaultKitchen, defaultRoom as room, defaultTop as top, makeCabinet, makeOpening, PRESETS, zone } from './catalog.ts'
+import { defaultKitchen, defaultRoom as room, defaultTop as top, makeCabinet, makeOpening, PRESETS, uid, zone } from './catalog.ts'
 import { fromJson, tidy, toJson } from './project.ts'
 import { snapMove, useStore } from './store.ts'
+import { findTips } from './ergonomics.ts'
+import { suggestServices } from './services.ts'
 import { find, FLOORS, paint, WALLS, WORKTOPS } from './textures.ts'
-import { assemblySteps, budget, buildOpening, buildParts, buildWorktops, cutList, entrance, extents, findSlot, findWarnings, hardwareList, resolveZones, toCsv, walk, wallPieces, worktopRuns } from './model.ts'
+import { budget, costOf, defaultShop, nest } from './workshop.ts'
+import { assemblySteps, buildOpening, buildParts, buildWorktops, cutList, entrance, extents, findCorner, findSlot, findWarnings, hardwareList, resolveZones, toCsv, walk, wallPieces, worktopRuns } from './model.ts'
 
 test('the ready-made kitchen has no clashes and forms three worktops', () => {
   const k = defaultKitchen()
@@ -148,8 +151,9 @@ test('dragging snaps to neighbours and goes round what is in the way', () => {
 test('the budget adds cabinets, openings and worktop to the cent', () => {
   const cabs = [makeCabinet('door', { price: 0.1 }), makeCabinet('door', { price: 0.2 }), makeCabinet('door'), makeCabinet('door', { price: 0 })]
   const r = { ...room, openings: [makeOpening('door', { price: 320.55 })] }
-  assert.deepEqual(budget(cabs, r, { ...top, price: 1000 }), { total: 1320.85, missing: 1 })
-  assert.deepEqual(budget([], { ...room, openings: [] }, top), { total: 0, missing: 0 })
+  assert.deepEqual(budget(cabs, r, { ...top, price: 1000 }, defaultShop), { net: 1320.85, vat: 0, total: 1320.85, missing: 1 })
+  assert.deepEqual(budget([], { ...room, openings: [] }, top, defaultShop), { net: 0, vat: 0, total: 0, missing: 0 })
+  assert.equal(budget(cabs, r, { ...top, price: 1000 }, { ...defaultShop, vat: 21 }).total, 1598.23)
 })
 
 test('visitors start on free floor and never walk through cabinets or walls', () => {
@@ -187,7 +191,7 @@ test('every material repeats without a seam and the defaults exist', () => {
 
 test('a project survives the trip to JSON and back, whatever it contains', () => {
   const cabinets = [...defaultKitchen(), ...Object.keys(PRESETS).map((k) => makeCabinet(k, { wall: 'free', rot: 270, x: 12.5, price: 99.95 }))]
-  const p = { id: 'abc1', name: 'Ático «Sol»', cabinets, room: { ...room, front: true, openings: [makeOpening('door', { price: 0 }), makeOpening('window')] }, top: { ...top, price: 10 } }
+  const p = { id: 'abc1', name: 'Ático «Sol»', cabinets, room: { ...room, front: true, openings: [makeOpening('door', { price: 0 }), makeOpening('window')], services: suggestServices(cabinets, room, top, uid) }, top: { ...top, price: 10 }, shop: { ...defaultShop, auto: true, vat: 21 } }
   assert.deepEqual(fromJson(toJson(p)), p)
 })
 
@@ -221,4 +225,70 @@ test('projects are switched without mixing them, and undo does not cross over', 
   // A kitchen saved before projects existed
   const old = tidy({ name: 'Mi cocina', cabinets: defaultKitchen(), room: { ...room, wallTexture: undefined }, top: { color: '#3a3b3c', finish: 'stone' } })
   assert.deepEqual([old.cabinets.length, old.room.wallTexture, old.top.texture, old.top.color], [18, 'pintura', 'marmol-claro', '#3a3b3c'])
+})
+
+test('an L fills the corner, joins both worktops and lets its neighbours touch it', () => {
+  const bare = { ...room, openings: [] }
+  const l = { ...makeCabinet('cornerL'), ...findCorner([], makeCabinet('cornerL'), bare)! }
+  const k = [l, makeCabinet('door', { x: 900 }), makeCabinet('door', { wall: 'left', x: 900 })]
+  assert.deepEqual(findWarnings(k, bare), [])
+  assert.equal(findWarnings([...k, makeCabinet('door', { wall: 'left', x: 700 })], bare).length, 2)
+  const inside = makeCabinet('door', { wall: 'free', x: 620, z: 620, w: 200, d: 200 }) // stands in the notch
+  assert.deepEqual(findWarnings([l, inside], bare), [])
+  const runs = worktopRuns(k, bare, top)
+  assert.deepEqual(runs.map((r) => [r.wall, r.rect.x0, r.rect.z0, r.rect.x1, r.rect.z1]), [['back', 0, 0, 1500, 600], ['left', 0, 600, 600, 1500]])
+  assert.equal(findCorner([l], makeCabinet('cornerL'), bare)!.blindSide, 'right')
+  const base = cutList(buildParts(l)).find((r) => r.name === 'Base en L')!
+  assert.deepEqual([base.L, base.W, base.T, base.qty], [862, 862, 19, 1])
+  // Mirrored, it is the same furniture
+  const area = (c: typeof l) => cutList(buildParts(c)).reduce((a, r) => a + r.qty * r.L * r.W, 0)
+  assert.equal(area(l), area({ ...l, blindSide: 'right' }))
+})
+
+test('boards: every piece is placed once, inside the board, without overlaps and along the grain', () => {
+  const entries = defaultKitchen().map((cabinet, i) => ({ code: `M${i}`, cabinet }))
+  const wanted = entries.flatMap(({ cabinet }) => cutList(buildParts(cabinet), cabinet.frontT)).filter((r) => !r.material.startsWith('Vidrio')).reduce((a, r) => a + r.qty, 0)
+  const stocks = nest(entries, defaultShop)
+  assert.equal(stocks.reduce((a, s) => a + s.sheets.flat().length + s.tooBig.length, 0), wanted)
+  assert.equal(stocks.flatMap((s) => s.tooBig).length, 0)
+  for (const s of stocks) {
+    for (const sheet of s.sheets) sheet.forEach((p, i) => {
+      assert.ok(p.x >= 10 && p.y >= 10 && p.x + p.l <= 2790.001 && p.y + p.w <= 2060.001, `${s.material} ${p.label}`)
+      if (s.grain) assert.equal(p.turned, false)
+      for (const q of sheet.slice(i + 1)) assert.ok(p.x + p.l + 3.99 <= q.x || q.x + q.l + 3.99 <= p.x || p.y + p.w + 3.99 <= q.y || q.y + q.w + 3.99 <= p.y, `${s.material}: ${p.label} and ${q.label}`)
+    })
+    assert.ok(s.sheets.length <= Math.ceil(s.used / (2.8 * 2.07)) + 1, `${s.material} takes ${s.sheets.length} boards`)
+  }
+  assert.equal(nest([{ code: 'X', cabinet: makeCabinet('pantry') }], { ...defaultShop, sheetL: 1000 }).flatMap((s) => s.tooBig).length > 0, true)
+})
+
+test('calculated prices only fill the gaps, and grow with size and finish', () => {
+  const a = makeCabinet('door'), s = defaultShop
+  assert.ok(costOf(a, s).price > 50 && costOf(a, s).price < 500)
+  assert.ok(costOf({ ...a, w: 900 }, s).price > costOf(a, s).price)
+  assert.ok(costOf({ ...a, frontFinish: 'gloss' }, s).price > costOf(a, s).price)
+  const cabs = [a, makeCabinet('door', { price: 10 })], r = { ...room, openings: [] }
+  assert.equal(budget(cabs, r, top, s).missing, 1)
+  const auto = budget(cabs, r, { ...top, price: 0 }, { ...s, auto: true })
+  assert.deepEqual([auto.missing, auto.net], [0, Math.round((10 + costOf(a, s).price) * 100) / 100])
+})
+
+test('advice points at what is uncomfortable and stays quiet otherwise', () => {
+  const codes = new Map<string, string>()
+  const has = (cabs: ReturnType<typeof defaultKitchen>, re: RegExp, r = room) => findTips(cabs, r, top, codes).some((t) => re.test(t.text))
+  const k = defaultKitchen()
+  assert.equal(findTips(k, room, top, codes).filter((t) => /Pasillo/.test(t.text)).length, 1) // left run to island, 1021 mm
+  assert.equal(has(k.map((c) => (c.wall === 'free' ? { ...c, x: c.x + 100 } : c)), /Pasillo/), false)
+  const near = k.map((c) => (c.wall === 'free' ? { ...c, z: 1400 } : c))
+  assert.equal(findTips(near, room, top, codes).filter((t) => /Pasillo de 821 mm/.test(t.text)).length, 1)
+  assert.equal(has(k.map((c) => (c.kind === 'wall' ? { ...c, elevation: 1300 } : c)), /queda a 450 mm de la placa/), true)
+  assert.equal(has([makeCabinet('hob', { x: 1000 })], /debajo de la ventana/, { ...room, openings: [makeOpening('window', { x: 1000 })] }), true)
+  assert.deepEqual(findTips([], room, top, codes), [])
+})
+
+test('the proposal feeds every appliance and stays on the walls', () => {
+  const k = defaultKitchen(), s = suggestServices(k, room, top, uid)
+  for (const note of ['Fregadero', 'Placa de cocción', 'Horno', 'Microondas', 'Frigorífico', 'Lavavajillas', 'Campana', 'Encimera', 'Luz general']) assert.ok(s.some((p) => p.note.startsWith(note)), note)
+  for (const p of s) assert.ok(p.x > 0 && p.x < (p.wall === 'back' ? room.w : room.d) && p.h > 0 && p.h < room.h, p.note)
+  assert.equal(suggestServices([makeCabinet('sink', { wall: 'free', x: 1000, z: 1000 })], room, top, uid)[0].wall, 'floor')
 })

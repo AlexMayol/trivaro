@@ -3,20 +3,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { FRONT_SWATCHES, HANDLE_SWATCHES, KIND_LABEL, ZONE_LABEL } from './catalog.ts'
-import { CabinetSheet, ELEVATIONS, hasContent, WallElevation } from './drawings.tsx'
+import { CostTable, CutPlan, useStocks } from './Budget.tsx'
+import { CabinetSheet, ELEVATIONS, hasContent, hasServices, WallElevation } from './drawings.tsx'
 import { describeOpening, WALLS } from './Inspector.tsx'
-import { assemblySteps, budget, buildParts, cutList, euros, extents, findWarnings, hardwareList, openingCodes, resolveZones, type Cabinet, type Part, type Room, type V3, type Worktop, type Zone } from './model.ts'
+import { assemblySteps, buildParts, cutList, euros, extents, findWarnings, hardwareList, openingCodes, resolveZones, type Cabinet, type Part, type Room, type V3, type Worktop, type Zone } from './model.ts'
 import { Plan } from './Plan.tsx'
 import { fileName, UNNAMED } from './project.ts'
 import { CabinetScene, KitchenScene } from './scenes.tsx'
 import { codes, useStore } from './store.ts'
 import { find, FLOORS, WALLS as WALL_MATERIALS, WORKTOPS } from './textures.ts'
+import { serviceCodes, SERVICES } from './services.ts'
+import { budget, priceOf, topPrice, type Shop } from './workshop.ts'
 import { Studio, type Photo, type Shot } from './studio.tsx'
 
 const SECTIONS = {
   'Toda la cocina': {
     list: 'Lista de muebles', prices: 'Precios y total del proyecto', images: 'Imágenes 3D', plans: 'Plantas acotadas', walls: 'Alzados de paredes e isla',
-    boards: 'Total de tableros', allHardware: 'Total de herrajes',
+    services: 'Plano de instalaciones', cutting: 'Corte de tableros', boards: 'Total de material', allHardware: 'Total de herrajes', costs: 'Desglose de costes (uso interno)',
   },
   'Ficha de cada mueble': {
     photos: 'Imágenes 3D', specs: 'Características', sheet: 'Plano 2D a escala', exploded: 'Despiece y lista de piezas', hardware: 'Herrajes', build: 'Montaje paso a paso',
@@ -25,7 +28,7 @@ const SECTIONS = {
 type Section = { [G in keyof typeof SECTIONS]: keyof (typeof SECTIONS)[G] }[keyof typeof SECTIONS]
 export type Include = ReadonlySet<Section>
 
-/** Asks what goes in the PDF. Everything starts ticked. */
+/** Asks what goes in the PDF. Everything starts ticked but the costs, which show the margin. */
 export function ExportDialog({ onExport, onClose }: { onExport: (include: Include) => void; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null!)
   useEffect(() => { ref.current.showModal() }, [])
@@ -38,7 +41,7 @@ export function ExportDialog({ onExport, onClose }: { onExport: (include: Includ
           {Object.entries(SECTIONS).map(([group, items]) => (
             <fieldset key={group}>
               <legend>{group}</legend>
-              {Object.entries(items).map(([key, label]) => <label key={key} className="check"><input type="checkbox" name="section" value={key} defaultChecked />{label}</label>)}
+              {Object.entries(items).map(([key, label]) => <label key={key} className="check"><input type="checkbox" name="section" value={key} defaultChecked={key !== 'costs'} />{label}</label>)}
             </fieldset>
           ))}
         </div>
@@ -123,7 +126,7 @@ function cabinetShots(c: Cabinet, include: Include): Shot[] {
 }
 
 export function Report({ include, onClose }: { include: Include; onClose: () => void }) {
-  const { name, cabinets, room, top } = useStore()
+  const { name, cabinets, room, top, shop } = useStore()
   // The kitchen cannot change while the report is open, so this runs once
   const shots = useMemo(() => [...kitchenShots(cabinets, room, top, include), ...cabinets.flatMap((c) => cabinetShots(c, include))], [cabinets, room, top, include])
   const photos = useRef(new Map<string, Photo>())
@@ -163,7 +166,7 @@ export function Report({ include, onClose }: { include: Include; onClose: () => 
         {state === 'ready' && <><p>Elige «Guardar como PDF» como destino, con escala al 100 %.</p><button className="primary" onClick={print}>Guardar PDF</button><button onClick={onClose}>Cerrar</button></>}
       </div>
       {state === 'shooting' && <Studio shots={shots} onPhoto={onPhoto} onDone={onDone} />}
-      {state === 'ready' && <Pages name={name || UNNAMED} cabinets={cabinets} room={room} top={top} photos={photos.current} include={include} date={date} />}
+      {state === 'ready' && <Pages name={name || UNNAMED} cabinets={cabinets} room={room} top={top} shop={shop} photos={photos.current} include={include} date={date} />}
     </div>,
     document.body,
   )
@@ -216,13 +219,14 @@ const Specs = ({ rows }: { rows: [string, ReactNode][] }) => <dl>{rows.map(([k, 
 const price = (v?: number | null) => (v == null ? 'Sin precio' : euros(v))
 const mm = (...v: number[]) => `${v.map((n) => nf.format(n)).join(' × ')} mm`
 
-interface Doc { cabinets: Cabinet[]; room: Room; top: Worktop; photos: Photos; include: Include }
+interface Doc { cabinets: Cabinet[]; room: Room; top: Worktop; shop: Shop; photos: Photos; include: Include }
 
-function Pages({ name, cabinets, room, top, photos, include, date }: Doc & { name: string; date: Date }) {
+function Pages({ name, cabinets, room, top, shop, photos, include, date }: Doc & { name: string; date: Date }) {
   const code = codes(cabinets), openCode = openingCodes(room.openings)
   const all = cabinets.map((c) => { const parts = buildParts(c); return { c, parts, rows: cutList(parts, c.frontT), hardware: hardwareList(parts) } })
   const warnings = findWarnings(cabinets, room)
-  const { total, missing } = budget(cabinets, room, top)
+  const { total, missing } = budget(cabinets, room, top, shop), worktop = topPrice(cabinets, room, top, shop)
+  const stocks = useStocks(cabinets, shop), points = serviceCodes(room.services)
   const prices = include.has('prices'), plans = include.has('plans'), material = include.has('boards'), hardwareTotal = include.has('allHardware')
   const upper = cabinets.some((c) => c.kind === 'wall'), lower = cabinets.some((c) => c.kind !== 'wall')
   const views = ELEVATIONS.filter((v) => hasContent(v, cabinets, room))
@@ -245,13 +249,13 @@ function Pages({ name, cabinets, room, top, photos, include, date }: Doc & { nam
       <section>
         <h1>{name}</h1>
         <p className="lead">{date.toLocaleDateString('es', { dateStyle: 'long' })}. {cabinets.length} {cabinets.length === 1 ? 'mueble' : 'muebles'} en una estancia de {mm(room.w, room.d)} y {nf.format(room.h)} mm de alto.</p>
-        {prices && <p className="sum">Total del proyecto <b>{euros(total)}</b>{missing > 0 && <small>{missing} {missing === 1 ? 'mueble' : 'muebles'} sin precio</small>}</p>}
+        {prices && <p className="sum">Total del proyecto <b>{euros(total)}</b>{shop.vat > 0 && <small>IVA del {nf.format(shop.vat)} % incluido. </small>}{missing > 0 && <small>{missing} {missing === 1 ? 'mueble' : 'muebles'} sin precio</small>}</p>}
         <Picture photo={photos.get('general')!} caption="Vista general" />
         <Specs rows={[
           ['Encimera', <Color key="c" hex={top.color} name={find(WORKTOPS, top.texture).name} />],
           ['Grueso y vuelo', `${nf.format(top.t)} mm, vuelo frontal de ${nf.format(top.overhang)} mm`],
           ['Aplacado', top.splash ? `${nf.format(top.splash)} mm de alto` : 'Sin aplacado'],
-          ...(!prices || top.price == null ? [] : [['Precio de la encimera', euros(top.price)] as [string, ReactNode]]),
+          ...(!prices || worktop == null ? [] : [['Precio de la encimera', euros(worktop)] as [string, ReactNode]]),
           ['Paredes', <Color key="w" hex={room.wallColor} name={find(WALL_MATERIALS, room.wallTexture).name} />], ['Suelo', <Color key="f" hex={room.floorColor} name={find(FLOORS, room.floorTexture).name} />],
           ...room.openings.map((o): [string, ReactNode] => [openCode.get(o.id)!, `${describeOpening(o, room)} mm. ${WALL_NAME[o.wall]}, a ${nf.format(o.x)} mm ${o.wall === 'back' || o.wall === 'front' ? 'de la izquierda' : 'del fondo'}${o.type === 'window' ? `, antepecho a ${nf.format(o.sill)} mm` : ''}${!prices || o.price == null ? '' : `. ${euros(o.price)}`}`]),
         ]} />
@@ -264,10 +268,11 @@ function Pages({ name, cabinets, room, top, photos, include, date }: Doc & { nam
           <thead><tr><th>Código</th><th>Mueble</th><th>Ubicación</th><th>Color</th><th>Ancho × alto × fondo</th>{prices && <th>Precio</th>}</tr></thead>
           <tbody>{cabinets.map((c) => {
             const open = c.zones.every((z) => z.type === 'open'), hex = open ? c.bodyColor : c.frontColor
-            return <tr key={c.id}><td><b>{code.get(c.id)}</b></td><td>{c.name}</td><td>{WALLS.find(([w]) => w === c.wall)![1]}</td><td><Color hex={hex} name={colorName(hex, FRONT_SWATCHES)} /></td><td>{mm(c.w, c.h, c.d)}</td>{prices && <td>{price(c.price)}</td>}</tr>
+            return <tr key={c.id}><td><b>{code.get(c.id)}</b></td><td>{c.name}</td><td>{WALLS.find(([w]) => w === c.wall)![1]}</td><td><Color hex={hex} name={colorName(hex, FRONT_SWATCHES)} /></td><td>{mm(c.w, c.h, c.d)}</td>{prices && <td>{price(priceOf(c, shop))}</td>}</tr>
           })}
-          {prices && top.price != null && <tr><td /><td>Encimera</td><td /><td><Color hex={top.color} name={find(WORKTOPS, top.texture).name} /></td><td>{nf.format(top.t)} mm de grueso</td><td>{euros(top.price)}</td></tr>}
+          {prices && worktop != null && <tr><td /><td>Encimera</td><td /><td><Color hex={top.color} name={find(WORKTOPS, top.texture).name} /></td><td>{nf.format(top.t)} mm de grueso</td><td>{euros(worktop)}</td></tr>}
           {prices && room.openings.map((o) => o.price != null && <tr key={o.id}><td><b>{openCode.get(o.id)}</b></td><td>{o.type === 'door' ? 'Puerta' : 'Ventana'}</td><td>{WALL_NAME[o.wall]}</td><td><Color hex={o.color} name={colorName(o.color, FRONT_SWATCHES)} /></td><td>{mm(o.w, o.h)}</td><td>{euros(o.price)}</td></tr>)}
+          {prices && shop.vat > 0 && <tr><td colSpan={5}>IVA del {nf.format(shop.vat)} %</td><td>{euros(budget(cabinets, room, top, shop).vat)}</td></tr>}
           {prices && <tr className="sumrow"><td colSpan={5}>Total del proyecto</td><td>{euros(total)}</td></tr>}</tbody>
         </table>
       </section>}
@@ -282,7 +287,23 @@ function Pages({ name, cabinets, room, top, photos, include, date }: Doc & { nam
       {plans && upper && lower && <section><h2>Planta completa</h2><Plan cabinets={cabinets} room={room} top={top} print={{ lower: true, upper: true }} /></section>}
       {include.has('walls') && views.length > 0 && <section>{views.map((v) => <WallElevation key={v.key + v.rot} view={v} cabinets={cabinets} room={room} top={top} />)}</section>}
 
-      {Object.keys(SECTIONS['Ficha de cada mueble']).some((k) => include.has(k as Section)) && all.map(({ c, parts, rows, hardware: hw }) => <CabinetPages key={c.id} c={c} code={code.get(c.id)!} parts={parts} rows={rows} hardware={hw} photos={photos} include={include} />)}
+      {include.has('services') && room.services.length > 0 && <>
+        <section><h2>Instalaciones</h2><Plan cabinets={cabinets} room={room} top={top} print={{ lower: true, upper: false, services: true, dims: false }} /></section>
+        <section>
+          <h2>Puntos de instalación</h2>
+          <table>
+            <thead><tr><th>Código</th><th>Punto</th><th>Para</th><th>Dónde</th><th>Distancia</th><th>Altura</th></tr></thead>
+            <tbody>{room.services.map((q) => <tr key={q.id}><td><b>{points.get(q.id)}</b></td><td>{SERVICES[q.type].name}</td><td>{q.note}</td><td>{q.wall === 'floor' ? 'Suelo' : WALL_NAME[q.wall]}</td>
+              <td>{q.wall === 'floor' ? `${mm(q.x)} de la izquierda, ${mm(q.z)} del fondo` : `${mm(q.x)} ${q.wall === 'left' || q.wall === 'right' ? 'del fondo' : 'de la izquierda'}`}</td><td>{q.wall === 'floor' ? '' : mm(q.h)}</td></tr>)}</tbody>
+          </table>
+          <p className="caption">Propuesta para revisar con el instalador. No sustituye al proyecto eléctrico ni de fontanería.</p>
+          {ELEVATIONS.filter((v) => hasServices(v, room)).map((v) => <WallElevation key={v.key + v.rot} view={v} cabinets={cabinets} room={room} top={top} services />)}
+        </section>
+      </>}
+
+      {Object.keys(SECTIONS['Ficha de cada mueble']).some((k) => include.has(k as Section)) && all.map(({ c, parts, rows, hardware: hw }) => <CabinetPages key={c.id} c={c} code={code.get(c.id)!} parts={parts} rows={rows} hardware={hw} photos={photos} include={include} price={priceOf(c, shop)} />)}
+
+      {include.has('cutting') && cabinets.length > 0 && <section><h2>Corte de tableros</h2><p className="caption">Cada pieza lleva el código del mueble y su número en el despiece.</p><CutPlan stocks={stocks} shop={shop} /></section>}
 
       {(material || hardwareTotal) && (
         <section>
@@ -297,6 +318,7 @@ function Pages({ name, cabinets, room, top, photos, include, date }: Doc & { nam
           {hardwareTotal && <><h3>Herrajes</h3><Hardware list={[...hardware].map(([name, qty]) => ({ name, qty }))} /></>}
         </section>
       )}
+      {include.has('costs') && cabinets.length > 0 && <section><h2>Desglose de costes</h2><CostTable /></section>}
     </article>
   )
 }
@@ -312,8 +334,8 @@ function zoneText(z: Zone, h: number) {
   return [ZONE_LABEL[z.type], `${Math.round(h)} mm de alto`, opening, z.type === 'door' && z.glass ? 'de vidrio' : '', shelves].filter(Boolean).join(', ')
 }
 
-function CabinetPages({ c, code, parts, rows, hardware, photos, include }: {
-  c: Cabinet; code: string; parts: Part[]; rows: ReturnType<typeof cutList>; hardware: ReturnType<typeof hardwareList>; photos: Photos; include: Include
+function CabinetPages({ c, code, parts, rows, hardware, photos, include, price: worth }: {
+  price: number | null; c: Cabinet; code: string; parts: Part[]; rows: ReturnType<typeof cutList>; hardware: ReturnType<typeof hardwareList>; photos: Photos; include: Include
 }) {
   const e = extents(c), heights = resolveZones(c), steps = assemblySteps(c, parts)
   const shot = (name: string) => photos.get(`${c.id}/${name}`)!
@@ -321,13 +343,14 @@ function CabinetPages({ c, code, parts, rows, hardware, photos, include }: {
   const extras = [
     c.equipment === 'sink' && 'Fregadero', c.equipment === 'hob' && 'Placa de cocción',
     c.fillerL && `regleta izquierda de ${nf.format(c.fillerL)} mm`, c.fillerR && `regleta derecha de ${nf.format(c.fillerR)} mm`,
+    c.ret && `rincón en L con segundo lado de ${nf.format(c.ret)} mm a la ${c.blindSide === 'left' ? 'izquierda' : 'derecha'}`,
     c.blind && `parte ciega de ${nf.format(c.blind)} mm a la ${c.blindSide === 'left' ? 'izquierda' : 'derecha'}`,
     c.sideL && 'costado visto izquierdo', c.sideR && 'costado visto derecho', c.backPanel && 'trasera vista',
   ].filter(Boolean).join(', ')
   const area = rows.reduce((a, r) => a + (r.material.startsWith('Tablero') ? (r.qty * r.L * r.W) / 1e6 : 0), 0)
   const edge = rows.reduce((a, r) => a + r.edgeMm, 0) / 1000
   const specs: [string, ReactNode][] = [
-    ...(include.has('prices') ? [['Precio', price(c.price)] as [string, ReactNode]] : []),
+    ...(include.has('prices') ? [['Precio', price(worth)] as [string, ReactNode]] : []),
     ['Tipo', KIND_LABEL[c.kind]],
     ['Cuerpo', `${mm(c.w, c.h, c.d)} (ancho × alto × fondo)`],
     ['Total ocupado', `${mm(e.w, e.h, e.d)}, con frentes${c.kind === 'wall' ? '' : ' y zócalo'}`],

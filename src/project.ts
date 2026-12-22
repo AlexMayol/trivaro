@@ -1,17 +1,19 @@
 // A project is one kitchen with a name and an id. This file turns it into JSON and back.
 // A file may come from anywhere, so every value is checked and kept within sane limits.
 import { defaultRoom, defaultTop, makeCabinet, makeOpening, uid, ZONE_LABEL, zone } from './catalog.ts'
-import type { Cabinet, Opening, Room, Worktop, Zone, ZoneType } from './model.ts'
+import type { Cabinet, Opening, Room, Service, ServiceType, Worktop, Zone, ZoneType } from './model.ts'
+import { SERVICES } from './services.ts'
 import { find, FLOORS, WALLS, WORKTOPS } from './textures.ts'
+import { defaultShop, HARDWARE, type Shop } from './workshop.ts'
 
-export interface Doc { cabinets: Cabinet[]; room: Room; top: Worktop }
+export interface Doc { cabinets: Cabinet[]; room: Room; top: Worktop; shop: Shop }
 export interface Project extends Doc { id: string; name: string }
 
 const FORMAT = 'taller-de-cocinas'
 export const UNNAMED = 'Sin nombre'
 
-export const toJson = ({ id, name, cabinets, room, top }: Project) =>
-  JSON.stringify({ format: FORMAT, version: 1, id, name, room, top, cabinets }, null, 2)
+export const toJson = ({ id, name, cabinets, room, top, shop }: Project) =>
+  JSON.stringify({ format: FORMAT, version: 1, id, name, room, top, shop, cabinets }, null, 2)
 
 /** Reads a project file. Throws an Error with a message for the user when it cannot be one. */
 export function fromJson(text: string): Project {
@@ -58,14 +60,16 @@ function tidyCabinet(v: unknown, id: Id): Cabinet | null {
   const kind = one<Cabinet['kind'] | null>(r.kind, null, 'base', 'wall', 'tall')
   if (!kind || !Array.isArray(r.zones) || !r.zones.length) return null
   const d = makeCabinet(kind === 'base' ? 'door' : kind === 'wall' ? 'wallDoor' : 'pantry')
-  const w = num(r.w, d.w, 150, 2400), handle = obj(r.handle), zoneId = ids()
+  const depth = num(r.d, d.d, 200, 900), frontT = num(r.frontT, d.frontT, 10, 30)
+  const ret = typeof r.ret === 'number' && r.ret > 0 && kind !== 'tall' ? num(r.ret, 0, depth + frontT + 150, 2000) : 0
+  const w = num(r.w, d.w, ret ? depth + frontT + 150 : 150, 2400), handle = obj(r.handle), zoneId = ids()
   return {
-    id: id(r.id), name: text(r.name, d.name), kind, w, h: num(r.h, d.h, 200, 2700), d: num(r.d, d.d, 200, 900),
+    id: id(r.id), name: text(r.name, d.name), kind, w, h: num(r.h, d.h, 200, 2700), d: depth,
     wall: one(r.wall, 'free', 'back', 'left', 'right', 'free'), x: num(r.x, 0, -20000, 20000), z: num(r.z, 0, -20000, 20000), rot: one(r.rot, 0, 0, 90, 180, 270),
     elevation: num(r.elevation, d.elevation, 0, 2600), plinth: num(r.plinth, d.plinth, 0, 300),
-    board: num(r.board, d.board, 10, 30), frontT: num(r.frontT, d.frontT, 10, 30), backT: num(r.backT, d.backT, 3, 20),
+    board: num(r.board, d.board, 10, 30), frontT, backT: num(r.backT, d.backT, 3, 20),
     backMode: one(r.backMode, d.backMode, 'groove', 'nailed', 'none'), topMode: one(r.topMode, d.topMode, 'rails', 'panel'), joint: one(r.joint, d.joint, 'confirmat', 'minifix'),
-    blind: num(r.blind, 0, 0, w - 150), blindSide: one(r.blindSide, 'left', 'left', 'right'),
+    blind: num(r.blind, 0, 0, w - 150), blindSide: one(r.blindSide, 'left', 'left', 'right'), ret,
     fillerL: num(r.fillerL, 0, 0, 200), fillerR: num(r.fillerR, 0, 0, 200),
     sideL: flag(r.sideL, false), sideR: flag(r.sideR, false), backPanel: flag(r.backPanel, false),
     zones: r.zones.slice(0, 8).map((z) => tidyZone(z, zoneId)), equipment: one(r.equipment, 'none', 'none', 'hob', 'sink'),
@@ -85,6 +89,25 @@ function tidyOpening(v: unknown, id: Id): Opening {
   }
 }
 
+function tidyService(v: unknown, id: Id): Service {
+  const r = obj(v)
+  return {
+    id: id(r.id), type: one(r.type, 'socket', ...(Object.keys(SERVICES) as ServiceType[])), wall: one(r.wall, 'back', 'back', 'left', 'right', 'front', 'floor'),
+    x: num(r.x, 0, 0, 20000), z: num(r.z, 0, 0, 20000), h: num(r.h, 0, 0, 5000), note: text(r.note, ''),
+  }
+}
+
+function tidyShop(v: unknown): Shop {
+  const r = obj(v), hw = obj(r.hardware), d = defaultShop
+  const rate = (k: keyof Shop, hi = 10000) => num(r[k], d[k] as number, 0, hi)
+  return {
+    sheetL: num(r.sheetL, d.sheetL, 500, 6000), sheetW: num(r.sheetW, d.sheetW, 300, 3000), kerf: rate('kerf', 20), trim: rate('trim', 100), auto: flag(r.auto, false),
+    body: rate('body'), front: rate('front'), frontGloss: rate('frontGloss'), frontWood: rate('frontWood'), drawer: rate('drawer'), thin: rate('thin'), glass: rate('glass'), plinth: rate('plinth'),
+    edge: rate('edge'), top: rate('top'), waste: rate('waste', 100), hours: rate('hours', 100), hoursFront: rate('hoursFront', 100), hourly: rate('hourly'), margin: rate('margin', 500), vat: rate('vat', 100),
+    hardware: Object.fromEntries(HARDWARE.map(([id, , , price]) => [id, num(hw[id], price, 0, 10000)])),
+  }
+}
+
 /** Completes whatever is missing, such as fields that did not exist when it was saved, and drops broken cabinets. */
 export function tidy(v: unknown): Project {
   const r = obj(v), room = obj(r.room), top = obj(r.top), id = ids()
@@ -98,7 +121,9 @@ export function tidy(v: unknown): Project {
       wallTexture: find(WALLS, String(room.wallTexture)).id, wallColor: hex(room.wallColor, defaultRoom.wallColor),
       floorTexture: find(FLOORS, String(room.floorTexture)).id, floorColor: hex(room.floorColor, defaultRoom.floorColor),
       front: flag(room.front, false), openings: Array.isArray(room.openings) ? room.openings.slice(0, 100).map((o) => tidyOpening(o, id)) : defaultRoom.openings,
+      services: (Array.isArray(room.services) ? room.services : []).slice(0, 200).map((s) => tidyService(s, id)),
     },
+    shop: tidyShop(r.shop),
     top: {
       t: num(top.t, defaultTop.t, 8, 100), overhang: num(top.overhang, defaultTop.overhang, 0, 400), texture: find(WORKTOPS, String(texture)).id,
       color: hex(top.color, defaultTop.color), splash: num(top.splash, defaultTop.splash, 0, 1500), ...price(top.price),

@@ -3,8 +3,8 @@ import type { Finish } from './model.ts'
 import { thumbOf } from './skins.ts'
 import { find, type Material } from './textures.ts'
 
-export const Price = ({ value, onChange }: { value?: number | null; onChange: (price: number | null) => void }) =>
-  <Num label="Precio" optional value={value ?? null} max={1000000} unit="€" placeholder="Sin precio" onChange={onChange} />
+export const Price = ({ value, auto, onChange }: { value?: number | null; auto?: number | null; onChange: (price: number | null) => void }) =>
+  <Num label="Precio" optional value={value ?? null} max={1000000} unit="€" placeholder={auto == null ? 'Sin precio' : `Calculado: ${new Intl.NumberFormat('es', { minimumFractionDigits: 2 }).format(auto)}`} onChange={onChange} />
 
 /** Commits while typing if the value is in range; clamps on blur. */
 export function Num({ label, value, onChange, min = 0, max = 10000, unit = 'mm', placeholder, optional }: {
@@ -12,7 +12,7 @@ export function Num({ label, value, onChange, min = 0, max = 10000, unit = 'mm',
   min?: number; max?: number; unit?: string; placeholder?: string; optional?: boolean
 }) {
   const id = useId()
-  const k = unit === '€' ? 100 : 10
+  const k = unit[0] === '€' || unit === 'h' ? 100 : 10
   const shown = value == null ? '' : String(Math.round(value * k) / k)
   const [text, setText] = useState(shown)
   const [focus, setFocus] = useState(false)

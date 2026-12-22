@@ -1,10 +1,12 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { defaultKitchen, defaultRoom, defaultTop, makeOpening, uid } from './catalog.ts'
-import { collide, extents, findOpeningSlot, findSlot, footprint, interferes, wallLength, type Cabinet, type Opening, type Room, type Worktop } from './model.ts'
+import { collide, extents, findOpeningSlot, findSlot, footprint, interferes, wallLength, type Cabinet, type Opening, type Room, type Service, type ServiceType, type Worktop } from './model.ts'
 import { tidy, type Doc, type Project } from './project.ts'
+import { suggestServices } from './services.ts'
+import { defaultShop, type Shop } from './workshop.ts'
 
-export type View = 'kitchen' | 'walk' | 'plan' | 'parts'
+export type View = 'kitchen' | 'walk' | 'plan' | 'parts' | 'shop'
 
 interface State extends Project {
   others: Project[] // the rest of the projects kept in this browser, last used first
@@ -16,6 +18,8 @@ interface State extends Project {
   openProject: (id: string) => void
   /** Opens a project from a file. It takes the place of the one with the same id, if there is one. */
   putProject: (p: Project) => void
+  /** Opens a copy of the current project, to try something else without losing it. */
+  copyProject: () => void
   removeProject: (id: string) => void
   select: (id: string | null) => void
   setView: (v: View) => void
@@ -26,6 +30,12 @@ interface State extends Project {
   remove: (id: string) => void
   setRoom: (p: Partial<Room>) => void
   setTop: (p: Partial<Worktop>) => void
+  setShop: (p: Partial<Shop>) => void
+  addService: (type: ServiceType) => void
+  patchService: (id: string, p: Partial<Service>) => void
+  removeService: (id: string) => void
+  /** Replaces every point with the usual ones for the cabinets as they are. */
+  proposeServices: () => void
   addOpening: (type: Opening['type']) => void
   patchOpening: (id: string, p: Partial<Opening>) => void
   removeOpening: (id: string) => void
@@ -37,31 +47,34 @@ interface State extends Project {
 let lastTag = ''
 let lastTime = 0
 
+const docOf = ({ cabinets, room, top, shop }: Doc): Doc => ({ cabinets, room, top, shop })
+
 export const useStore = create<State>()(
   persist(
     (set, get) => {
       /** Every document change goes through here so it can be undone. Bursts with one tag collapse. */
       const edit = (tag: string, fn: (d: Doc) => Partial<Doc>) => {
-        const { cabinets, room, top, past } = get()
+        const { past } = get(), doc = docOf(get())
         const now = Date.now()
         const merge = tag === lastTag && now - lastTime < 800 && past.length > 0
         lastTag = tag
         lastTime = now
-        set({ ...fn({ cabinets, room, top }), past: merge ? past : [...past.slice(-59), { cabinets, room, top }] })
+        set({ ...fn(doc), past: merge ? past : [...past.slice(-59), doc] })
       }
       const show = (p: Project) => {
-        const { id, name, cabinets, room, top, others } = get()
+        const { id, name, others } = get()
         lastTag = ''
-        set({ ...p, others: [{ id, name, cabinets, room, top }, ...others].filter((o) => o.id !== p.id), past: [], selected: null, view: 'kitchen' })
+        set({ ...p, others: [{ id, name, ...docOf(get()) }, ...others].filter((o) => o.id !== p.id), past: [], selected: null, view: 'kitchen' })
       }
       return {
         id: uid(), name: 'Mi cocina', others: [],
         rename: (name) => set({ name }),
-        newProject: (name, sample) => show({ id: uid(), name, cabinets: sample ? defaultKitchen() : [], room: sample ? defaultRoom : { ...defaultRoom, openings: [] }, top: defaultTop }),
+        newProject: (name, sample) => show({ id: uid(), name, cabinets: sample ? defaultKitchen() : [], room: sample ? defaultRoom : { ...defaultRoom, openings: [] }, top: defaultTop, shop: get().shop }),
         openProject: (id) => { const p = get().others.find((o) => o.id === id); if (p) show(p) },
         putProject: show,
+        copyProject: () => show({ ...docOf(get()), id: uid(), name: `${get().name} (variante)`.slice(0, 60) }),
         removeProject: (id) => set((s) => ({ others: s.others.filter((o) => o.id !== id) })),
-        cabinets: defaultKitchen(), room: defaultRoom, top: defaultTop,
+        cabinets: defaultKitchen(), room: defaultRoom, top: defaultTop, shop: defaultShop,
         selected: null, view: 'kitchen', past: [],
         select: (selected) => set({ selected }),
         setView: (view) => set((s) => ({ view, selected: view === 'parts' ? ((s.cabinets.find((c) => c.id === s.selected) ?? s.cabinets[0])?.id ?? null) : s.selected })),
@@ -87,6 +100,18 @@ export const useStore = create<State>()(
         },
         setRoom: (p) => edit(`room${Object.keys(p)}`, ({ room }) => ({ room: { ...room, ...p } })),
         setTop: (p) => edit(`top${Object.keys(p)}`, ({ top }) => ({ top: { ...top, ...p } })),
+        setShop: (p) => edit(`shop${Object.keys(p)}`, ({ shop }) => ({ shop: { ...shop, ...p } })),
+        addService: (type) => {
+          const { room } = get(), wall = 'back', h = type === 'socket' ? 1050 : type === 'switch' ? 1050 : type === 'vent' ? room.h - 250 : type === 'light' ? 2100 : 500
+          let x = 300
+          while (room.services.some((s) => s.wall === wall && Math.hypot(s.x - x, s.h - h) < 120) && x < room.w - 200) x += 150
+          const s: Service = { id: uid(), type, wall, x, z: Math.round(room.d / 2), h, note: '' }
+          edit(`add${s.id}`, () => ({ room: { ...room, services: [...room.services, s] } }))
+          set((q) => ({ selected: s.id, view: q.view === 'parts' || q.view === 'shop' ? 'plan' : q.view }))
+        },
+        patchService: (id, p) => edit(`service${id}${Object.keys(p)}`, ({ room }) => ({ room: { ...room, services: room.services.map((s) => (s.id === id ? { ...s, ...p } : s)) } })),
+        removeService: (id) => { edit(`rm${id}`, ({ room }) => ({ room: { ...room, services: room.services.filter((s) => s.id !== id) } })); set({ selected: null }) },
+        proposeServices: () => { edit('propose', ({ cabinets, room, top }) => ({ room: { ...room, services: suggestServices(cabinets, room, top, uid) } })); set({ selected: null }) },
         addOpening: (type) => {
           const { cabinets, room } = get()
           const o = makeOpening(type)
@@ -115,12 +140,12 @@ export const useStore = create<State>()(
           const d = past.at(-1)
           if (!d) return
           lastTag = ''
-          set({ ...d, past: past.slice(0, -1), selected: [...d.cabinets, ...d.room.openings].some((c) => c.id === selected) ? selected : null })
+          set({ ...d, past: past.slice(0, -1), selected: [...d.cabinets, ...d.room.openings, ...d.room.services].some((c) => c.id === selected) ? selected : null })
         },
         reset: () => { edit('reset', () => ({ cabinets: defaultKitchen(), room: defaultRoom, top: defaultTop })); set({ selected: null, view: 'kitchen' }) },
       }
     },
-    { name: 'cocina-3d', version: 1, partialize: ({ id, name, cabinets, room, top, others }) => ({ id, name, cabinets, room, top, others }),
+    { name: 'cocina-3d', version: 1, partialize: (s) => ({ id: s.id, name: s.name, ...docOf(s), others: s.others }),
       merge: (saved, now) => {
         if (!saved) return now
         const s = saved as { name?: string; others?: unknown[] }

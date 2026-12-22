@@ -1,6 +1,7 @@
 // Top view with dimensions. One SVG user unit is one millimetre.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { buildParts, doorSwings, equipmentRect, extents, footprint, openingCodes, openingOrigin, origin, toRoom, WALL_T, wallLength, worktopRuns, type Cabinet, type Opening, type Rect, type Room, type RoomWall, type Worktop } from './model.ts'
+import { buildParts, doorSwings, equipmentRect, extents, floorRects, footprint, openingCodes, openingOrigin, origin, toRoom, WALL_T, wallLength, worktopRuns, type Cabinet, type Opening, type Rect, type Room, type RoomWall, type Service, type Worktop } from './model.ts'
+import { serviceCodes, servicePlace, SERVICES } from './services.ts'
 import { codes, snapMove, snapOpening } from './store.ts'
 
 const WALL = WALL_T
@@ -42,21 +43,24 @@ export const scaleFor = (w: number, h: number, maxW: number, maxH: number) =>
   [5, 10, 15, 20, 25, 30, 40, 50, 75, 100].find((n) => w / n <= maxW && h / n <= maxH) ?? 200
 
 const noop = () => {}
-export function Plan({ cabinets, room, top, selected = null, onSelect = noop, onOpen = noop, onMove = noop, onMoveOpening = noop, print }: {
+/** The second leg of an L also takes up the wall it runs along. */
+export const touches = (f: Rect, wall: Cabinet['wall'], room: Room) => (wall === 'left' ? f.x0 < 5 : wall === 'right' ? f.x1 > room.w - 5 : wall === 'back' && f.z0 < 5)
+
+export function Plan({ cabinets, room, top, selected = null, onSelect = noop, onOpen = noop, onMove = noop, onMoveOpening = noop, onMoveService = noop, print }: {
   cabinets: Cabinet[]; room: Room; top: Worktop; selected?: string | null
   onSelect?: (id: string | null) => void; onOpen?: (id: string) => void; onMove?: (id: string, x: number, z: number) => void
-  onMoveOpening?: (id: string, x: number) => void
-  print?: { lower: boolean; upper: boolean } // drawing to scale on paper, without controls
+  onMoveOpening?: (id: string, x: number) => void; onMoveService?: (id: string, p: { x: number; z?: number }) => void
+  print?: { lower: boolean; upper: boolean; services?: boolean; dims?: boolean } // drawing to scale on paper, without controls
 }) {
   const svg = useRef<SVGSVGElement>(null!)
-  const [layers, setLayers] = useState({ lower: true, upper: true, dims: true, swings: true, ...print })
+  const [layers, setLayers] = useState({ lower: true, upper: true, dims: true, swings: true, services: !print, ...print })
   const hasRight = cabinets.some((c) => c.wall === 'right') || room.openings.some((o) => o.wall === 'right')
   const home = useMemo(() => (print ? { x: -800, y: -900, w: room.w + 800 + (hasRight ? 500 : 200), h: room.d + 1100 + (room.front ? 200 : 0) } : { x: -880, y: -1180, w: room.w + 880 + (hasRight ? 760 : 260), h: room.d + 1530 + (room.front ? 200 : 0) }), [room.w, room.d, room.front, hasRight, !print])
   const [box, setBox] = useState(home)
   useEffect(() => setBox(home), [home])
   const drag = useRef<{ id: string | null; px: number; py: number; x: number; z: number; tap?: { id: string | null; x: number; y: number } } | null>(null)
   const fingers = useRef(new Map<number, { x: number; y: number }>())
-  const code = useMemo(() => new Map([...codes(cabinets), ...openingCodes(room.openings)]), [cabinets, room.openings])
+  const code = useMemo(() => new Map([...codes(cabinets), ...openingCodes(room.openings), ...serviceCodes(room.services)]), [cabinets, room.openings, room.services])
 
   const local = (e: { clientX: number; clientY: number }) => new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.current.getScreenCTM()!.inverse())
 
@@ -126,6 +130,13 @@ export function Plan({ cabinets, room, top, selected = null, onSelect = noop, on
       if (x !== o.x) onMoveOpening(o.id, x)
       return
     }
+    const service = room.services.find((q) => q.id === d.id)
+    if (service) {
+      const at = (v: number, max: number) => Math.round(Math.min(max, Math.max(0, v)) / 10) * 10
+      onMoveService(service.id, service.wall === 'floor' ? { x: at(d.x + dx, room.w), z: at(d.z + dy, room.d) }
+        : { x: at(d.x + (service.wall === 'left' || service.wall === 'right' ? dy : dx), wallLength(service.wall, room)) })
+      return
+    }
     const c = cabinets.find((q) => q.id === d.id)
     if (!c) return
     const along = c.wall === 'left' || c.wall === 'right' ? dy : dx
@@ -136,7 +147,7 @@ export function Plan({ cabinets, room, top, selected = null, onSelect = noop, on
   const visible = cabinets.filter((c) => (c.kind === 'wall' ? layers.upper : layers.lower))
   const runs = layers.lower ? worktopRuns(cabinets, room, top) : []
   const spans = (wall: Cabinet['wall'], upper: boolean) =>
-    visible.filter((c) => c.wall === wall && (c.kind === 'wall') === upper).map((c): Span => {
+    visible.filter((c) => (c.wall === wall || (c.ret > 0 && touches(footprint(c, room), wall, room))) && (c.kind === 'wall') === upper).map((c): Span => {
       const f = footprint(c, room)
       return wall === 'back' ? [f.x0, f.x1, code.get(c.id)!] : [f.z0, f.z1, code.get(c.id)!]
     })
@@ -185,6 +196,8 @@ export function Plan({ cabinets, room, top, selected = null, onSelect = noop, on
         ))}
         {visible.filter((c) => c.kind !== 'wall' || !layers.lower).map((c) => <Label key={c.id} c={c} room={room} code={code.get(c.id)!} on={c.id === selected} />)}
 
+        {layers.services && room.services.filter((q) => q.wall !== 'front' || room.front).map((q) => <ServiceSymbol key={q.id} s={q} room={room} code={code.get(q.id)!} on={q.id === selected} onDown={(e) => down(e, q)} />)}
+
         {layers.dims && (
           <g pointerEvents="none">
             {chains}
@@ -195,13 +208,27 @@ export function Plan({ cabinets, room, top, selected = null, onSelect = noop, on
         )}
       </svg>
       {print ? <p className="caption">Escala 1:{n}. Medidas en mm.</p> : <><div className="overlay top">
-        {([['lower', 'Bajos y columnas'], ['upper', 'Altos'], ['swings', 'Aperturas'], ['dims', 'Cotas']] as const).map(([k, label]) => (
+        {([['lower', 'Bajos y columnas'], ['upper', 'Altos'], ['swings', 'Aperturas'], ['dims', 'Cotas'], ['services', 'Instalaciones']] as const).map(([k, label]) => (
           <label key={k} className="chip"><input type="checkbox" checked={layers[k]} onChange={(e) => setLayers({ ...layers, [k]: e.target.checked })} />{label}</label>
         ))}
         <button className="chip" onClick={() => setBox(home)}>Encuadrar</button>
       </div>
       <p className="overlay note">Medidas en mm. <span className="mouse">Arrastra muebles, puertas y ventanas para moverlos.</span><span className="touch">Toca una pieza para elegirla y arrástrala. Pellizca para ampliar.</span></p></>}
     </div>
+  )
+}
+
+function ServiceSymbol({ s, room, code, on, onDown }: { s: Service; room: Room; code: string; on: boolean; onDown: (e: React.PointerEvent) => void }) {
+  const at = servicePlace(s, room), { color, name } = SERVICES[s.type]
+  // Points on a wall sit just inside it, staggered by height so those above each other can be told apart
+  const out = s.wall === 'floor' ? 0 : 70 + (s.h > 1700 ? 250 : s.h > 800 ? 125 : 0)
+  return (
+    <g transform={`translate(${at.x} ${at.z}) rotate(${-at.rot})`} onPointerDown={onDown} style={{ cursor: 'move' }}>
+      <title>{`${code} ${name}${s.note ? `: ${s.note}` : ''}${s.wall === 'floor' ? '' : `, a ${s.h} mm del suelo`}`}</title>
+      {out > 0 && <path d={`M0 0V${out}`} stroke={color} strokeWidth={5} />}
+      <circle cy={out} r={60} fill={on ? color : '#fff'} stroke={color} strokeWidth={on ? 16 : 9} />
+      <text transform={`translate(0 ${out}) rotate(${at.rot})`} y={17} fontSize={50} fontWeight={600} textAnchor="middle" fill={on ? '#fff' : color}>{code}</text>
+    </g>
   )
 }
 
@@ -251,24 +278,24 @@ function Footprint({ c, room, code, on, swings, onDown, onOpen }: {
     })
   }, [c])
   const eq = c.equipment !== 'none' ? toRoom(c, room, equipmentRect(c)) : null
-  const zf = e.d - c.frontT
+  const face = c.ret ? c.d + c.frontT : e.d, zf = face - c.frontT
   return (
     <g onPointerDown={(ev) => onDown(ev, c)} onDoubleClick={() => onOpen(c.id)} style={{ cursor: 'move' }}>
       <title>{`${code} ${c.name}: ${e.w} × ${e.d} × ${e.h} mm`}</title>
-      <rect
-        x={f.x0} y={f.z0} width={w} height={h} fill={c.frontColor} fillOpacity={upper ? 0.05 : c.kind === 'tall' ? 0.55 : 0.2}
+      <Shape
+        c={c} o={o} x={f.x0} y={f.z0} width={w} height={h} fill={c.frontColor} fillOpacity={upper ? 0.05 : c.kind === 'tall' ? 0.55 : 0.2}
         stroke={on ? BLUE : INK} strokeWidth={on ? 20 : 6} strokeDasharray={upper ? '36 22' : undefined}
       />
       {c.kind === 'tall' && <path d={`M${f.x0} ${f.z0}L${f.x1} ${f.z1}M${f.x1} ${f.z0}L${f.x0} ${f.z1}`} stroke={INK} strokeOpacity={0.3} strokeWidth={4} />}
       <g transform={`translate(${o.x} ${o.z}) rotate(${-o.rot})`} fill="none" stroke={INK} strokeWidth={5} pointerEvents="none">
-        {!upper && <path d={`M0 ${zf}H${e.w}`} />}
+        {!upper && !c.ret && <path d={`M0 ${zf}H${e.w}`} />}
         {swings && doors.map((p) => {
           const [x0, x1] = [p.pos[0] - p.size[0] / 2, p.pos[0] + p.size[0] / 2]
-          if (p.motion!.type === 'slide') return <path key={p.id} d={`M${x0} ${e.d}V${e.d + 260}H${x1}V${e.d}`} strokeDasharray="24 18" strokeOpacity={0.5} />
-          if (p.motion!.axis === 'x') return <path key={p.id} d={`M${x0} ${e.d}V${e.d + p.size[1]}H${x1}V${e.d}`} strokeDasharray="24 18" strokeOpacity={0.5} />
+          if (p.motion!.type === 'slide') return <path key={p.id} d={`M${x0} ${face}V${face + 260}H${x1}V${face}`} strokeDasharray="24 18" strokeOpacity={0.5} />
+          if (p.motion!.axis === 'x') return <path key={p.id} d={`M${x0} ${face}V${face + p.size[1]}H${x1}V${face}`} strokeDasharray="24 18" strokeOpacity={0.5} />
           const left = Math.abs(p.motion!.pivot[0] - x0) < 1
           const [px, qx] = left ? [x0, x1] : [x1, x0]
-          return <path key={p.id} strokeOpacity={0.5} d={`M${px} ${e.d}V${e.d + p.size[0]}A${p.size[0]} ${p.size[0]} 0 0 ${left ? 0 : 1} ${qx} ${e.d}`} />
+          return <path key={p.id} strokeOpacity={0.5} d={`M${px} ${face}V${face + p.size[0]}A${p.size[0]} ${p.size[0]} 0 0 ${left ? 0 : 1} ${qx} ${face}`} />
         })}
       </g>
       {eq && c.equipment === 'sink' && <rect x={eq.x0} y={eq.z0} width={eq.x1 - eq.x0} height={eq.z1 - eq.z0} rx={40} fill="#fff" stroke={INK} strokeWidth={6} />}
@@ -282,8 +309,16 @@ function Footprint({ c, room, code, on, swings, onDown, onOpen }: {
   )
 }
 
+/** Outline on the floor: a rectangle, or an L. */
+function Shape({ c, o, ...rect }: { c: Cabinet; o: { x: number; z: number; rot: number } } & React.SVGProps<SVGRectElement>) {
+  if (!c.ret) return <rect {...rect} />
+  const D = c.d + c.frontT, m = (x: number) => (c.blindSide === 'left' ? x : c.w - x)
+  const { x: _x, y: _y, width: _w, height: _h, ...look } = rect
+  return <path {...(look as React.SVGProps<SVGPathElement>)} transform={`translate(${o.x} ${o.z}) rotate(${-o.rot})`} d={`M${m(0)} 0H${m(c.w)}V${D}H${m(D)}V${c.ret}H${m(0)}Z`} />
+}
+
 function Label({ c, room, code, on }: { c: Cabinet; room: Room; code: string; on: boolean }) {
-  const f = footprint(c, room), e = extents(c)
+  const f = floorRects(c, room)[0], e = extents(c)
   const upper = c.kind === 'wall'
   const [w, h] = [f.x1 - f.x0, f.z1 - f.z0]
   const turn = h > w && w < 420

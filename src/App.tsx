@@ -1,28 +1,44 @@
-import { Canvas } from '@react-three/fiber'
+import { Canvas, type RootState } from '@react-three/fiber'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BudgetView, ShopForm } from './Budget.tsx'
 import { KIND_LABEL, makeCabinet, PRESETS } from './catalog.ts'
 import { Num, Pick, Price } from './fields.tsx'
-import { describe, describeOpening, Inspector, LIMITS, OpeningForm, RoomForm, WALLS } from './Inspector.tsx'
-import { assemblySteps, budget, buildParts, cutList, euros, findSlot, findWarnings, hardwareList, openingCodes, toCsv, type Cabinet, type Kind, type Wall } from './model.ts'
+import { describe, describeOpening, Inspector, LIMITS, OpeningForm, RoomForm, ServiceForm, WALLS } from './Inspector.tsx'
+import { ELEVATIONS, hasContent, hasServices, WallElevation } from './drawings.tsx'
+import { findTips } from './ergonomics.ts'
+import { CompareDialog, ExportMenu, NextSteps, StillDialog, useSeen, type Suggestion } from './Extras.tsx'
+import { assemblySteps, buildParts, cutList, euros, findCorner, findSlot, findWarnings, hardwareList, openingCodes, toCsv, type Cabinet, type Kind, type ServiceType, type Wall } from './model.ts'
 import { Plan } from './Plan.tsx'
 import { download, fileName, saveFile, UNNAMED } from './project.ts'
 import { Projects } from './Projects.tsx'
 import { ExportDialog, Report, type Include } from './Report.tsx'
 import { CabinetScene, KitchenScene, Lights } from './scenes.tsx'
+import { serviceCodes, SERVICES } from './services.ts'
 import { codes, useStore, type View } from './store.ts'
+import { budget, priceOf } from './workshop.ts'
 
-const VIEWS: [View, string][] = [['kitchen', 'Cocina 3D'], ['walk', 'Recorrido'], ['plan', 'Planta 2D'], ['parts', 'Despiece']]
+const VIEWS: [View, string][] = [['kitchen', 'Cocina 3D'], ['walk', 'Recorrido'], ['plan', 'Planos'], ['parts', 'Despiece'], ['shop', 'Presupuesto']]
 const WALL_NAME = { back: 'Fondo', left: 'Izquierda', right: 'Derecha', front: 'Entrada' }
 type Tab = 'config' | 'pieces' | 'assembly'
 
 export function App() {
   const s = useStore()
-  const { cabinets, room, top, selected, view } = s
+  const { cabinets, room, top, shop, selected, view } = s
   const cab = cabinets.find((c) => c.id === selected) ?? null
   const opening = room.openings.find((o) => o.id === selected) ?? null
-  const code = useMemo(() => new Map([...codes(cabinets), ...openingCodes(room.openings)]), [cabinets, room.openings])
+  const service = room.services.find((o) => o.id === selected) ?? null
+  const code = useMemo(() => new Map([...codes(cabinets), ...openingCodes(room.openings), ...serviceCodes(room.services)]), [cabinets, room.openings, room.services])
   const warnings = useMemo(() => findWarnings(cabinets, room), [cabinets, room])
-  const { total, missing } = useMemo(() => budget(cabinets, room, top), [cabinets, room, top])
+  const { total, missing } = useMemo(() => budget(cabinets, room, top, shop), [cabinets, room, top, shop])
+  const tips = useMemo(() => findTips(cabinets, room, top, code), [cabinets, room, top, code])
+  const [seen, mark] = useSeen()
+  const [sheets, setSheets] = useState<'floor' | 'walls'>('floor') // which drawings
+  const [money, setMoney] = useState<'prices' | 'cut'>('prices')
+  const [night, setNight] = useState(false)
+  const [still, setStill] = useState<'photo' | 'panorama' | null>(null)
+  const [rival, setRival] = useState<string | null>(null) // project to compare with
+  const three = useRef<RootState | null>(null)
+  const getThree = useCallback(() => three.current?.get() ?? null, [])
   const [adding, setAdding] = useState(false)
   const [managing, setManaging] = useState(false)
   const [savedId, setSavedId] = useState('') // shows the confirmation only on the project that was saved
@@ -88,6 +104,22 @@ export function App() {
   }, [picked, rows, hardware, assembling])
 
   const exportAll = () => download(`Despiece ${fileName(s.name)}.csv`, toCsv(cabinets.map((c) => ({ code: code.get(c.id)!, cabinet: c }))), 'text/csv')
+  const takeStill = (kind: 'photo' | 'panorama') => {
+    mark('photo')
+    s.select(null)
+    if (kind === 'panorama') s.setView('walk')
+    else if (view !== 'kitchen' && view !== 'walk') s.setView('kitchen')
+    setStill(kind)
+  }
+  const goCut = () => { mark('cut'); setMoney('cut'); s.setView('shop') }
+  const needsServices = cabinets.some((c) => c.equipment !== 'none' || c.zones.some((z) => ['oven', 'microwave', 'fridge', 'dishwasher', 'hood'].includes(z.type)))
+  const todo: Suggestion[] = seen.includes('hidden') || !cabinets.length ? [] : [
+    ...(!room.services.length && needsServices ? [{ id: 'services', title: 'Instalaciones.', text: 'Coloca enchufes, agua y desagües según tus muebles.', action: 'Proponer', run: () => { s.proposeServices(); setSheets('walls'); s.setView('plan') } }] : []),
+    ...(missing > 0 && !shop.auto ? [{ id: 'prices', title: 'Precio.', text: `${missing === 1 ? 'Falta 1 mueble' : `Faltan ${missing} muebles`} por valorar.`, action: 'Calcular', run: () => { s.setShop({ auto: true }); setMoney('prices'); s.setView('shop') } }] : []),
+    ...(!seen.includes('cut') ? [{ id: 'cut', title: 'Tableros.', text: 'Mira cuántos necesitas y cómo cortarlos.', action: 'Ver corte', run: goCut }] : []),
+    ...(!seen.includes('photo') ? [{ id: 'photo', title: 'Foto.', text: 'Saca una imagen con luz realista para enseñarla.', action: 'Hacer foto', run: () => takeStill('photo') }] : []),
+    ...(!seen.includes('walk') ? [{ id: 'walk', title: 'Recorrido.', text: 'Camina por la cocina a la altura de tus ojos.', action: 'Entrar', run: () => { mark('walk'); s.setView('walk') } }] : []),
+  ]
   const openParts3D = (id: string) => { s.select(id); s.setView('parts') }
 
   return (
@@ -99,23 +131,35 @@ export function App() {
           <button className="wide-only" onClick={save} aria-live="polite">{saved ? 'Guardado' : 'Guardar'}</button>
         </div>
         <nav aria-label="Vistas">
-          {VIEWS.map(([v, l]) => <button key={v} aria-pressed={view === v} disabled={v === 'parts' && !cabinets.length} onClick={() => s.setView(v)}>{l}</button>)}
+          {VIEWS.map(([v, l]) => <button key={v} aria-pressed={view === v} disabled={v === 'parts' && !cabinets.length} onClick={() => { if (v === 'walk') mark('walk'); s.setView(v) }}>{l}</button>)}
         </nav>
         <div className="row end">
           <button disabled={!s.past.length} onClick={s.undo}>Deshacer</button>
-          <button className="wide-only" disabled={!cabinets.length} onClick={exportAll}>Exportar despiece</button>
-          <button className="wide-only" disabled={!cabinets.length} onClick={() => setChoosing(true)}>Exportar PDF</button>
+          <ExportMenu empty={!cabinets.length} items={[
+            { label: 'PDF del proyecto', hint: 'Imágenes, planos, fichas y presupuesto', run: () => setChoosing(true) },
+            { label: 'Lista de piezas', hint: 'CSV para abrir en una hoja de cálculo', run: exportAll },
+            { label: 'Foto', hint: 'La vista actual, con luz realista', run: () => takeStill('photo'), always: true },
+            { label: 'Panorámica 360°', hint: 'Todo alrededor, para móvil o gafas', run: () => takeStill('panorama'), always: true },
+          ]} />
         </div>
       </header>
 
       <aside className="list" aria-label="Muebles">
         <button className="primary" onClick={() => setAdding(true)}>Añadir mueble</button>
-        <p className="total">Total del proyecto <b>{euros(total)}</b>{missing > 0 && <small>{missing} {missing === 1 ? 'mueble' : 'muebles'} sin precio</small>}</p>
+        <button className="total" onClick={() => { setMoney('prices'); s.setView('shop') }}>
+          Total del proyecto <b>{euros(total)}</b><small>{missing > 0 ? `${missing} ${missing === 1 ? 'mueble' : 'muebles'} sin precio` : shop.vat > 0 ? `IVA del ${shop.vat} % incluido` : 'Ver presupuesto'}</small>
+        </button>
         {warnings.length > 0 && (
           <ul className="warnings" role="status">
             {warnings.slice(0, 5).map((w) => <li key={w.text + w.ids}><button onClick={() => s.select(w.ids[0])}>{w.text}</button></li>)}
             {warnings.length > 5 && <li>Y {warnings.length - 5} avisos más</li>}
           </ul>
+        )}
+        {tips.length > 0 && (
+          <details className="tips">
+            <summary>{tips.length} {tips.length === 1 ? 'consejo' : 'consejos'} de comodidad</summary>
+            <ul>{tips.map((t) => <li key={t.text}>{t.ids.length ? <button onClick={() => s.select(t.ids[0])}>{t.text}</button> : t.text}</li>)}</ul>
+          </details>
         )}
         {WALLS.map(([wall, label]) => {
           const list = cabinets.filter((c) => c.wall === wall)
@@ -125,7 +169,7 @@ export function App() {
               {list.map((c) => (
                 <button key={c.id} className="cab" aria-pressed={c.id === selected} onClick={() => { s.select(c.id === selected && !inParts && !sheet ? null : c.id); followSelection() }} onDoubleClick={() => openParts3D(c.id)}>
                   <i style={{ background: c.zones.every((z) => z.type === 'open') ? c.bodyColor : c.frontColor }} />
-                  <span><b>{code.get(c.id)}</b> {c.name}<small>{describe(c)}{c.price != null && <><br />{euros(c.price)}</>}</small></span>
+                  <span><b>{code.get(c.id)}</b> {c.name}<small>{describe(c)}{priceOf(c, shop) != null && <><br />{euros(priceOf(c, shop)!)}</>}</small></span>
                   {warnings.some((w) => w.ids.includes(c.id)) && <em title="Tiene avisos">!</em>}
                 </button>
               ))}
@@ -146,26 +190,56 @@ export function App() {
             <button onClick={() => { s.addOpening('window'); followSelection() }}>Añadir ventana</button>
           </div>
         </section>
+        <section>
+          <h2>Instalaciones</h2>
+          {room.services.length > 0 && <details className="group">
+            <summary>{room.services.length} {room.services.length === 1 ? 'punto' : 'puntos'}</summary>
+            {room.services.map((o) => (
+              <button key={o.id} className="cab" aria-pressed={o.id === selected} onClick={() => { if (inParts || view === 'shop') s.setView('plan'); s.select(o.id === selected && !sheet ? null : o.id); followSelection() }}>
+                <i style={{ background: SERVICES[o.type].color }} />
+                <span><b>{code.get(o.id)}</b> {SERVICES[o.type].name}<small>{[o.note, o.wall === 'floor' ? 'en el suelo' : `a ${o.h} mm`].filter(Boolean).join(', ')}</small></span>
+              </button>
+            ))}
+          </details>}
+          <div className="row add">
+            {!room.services.length && <button disabled={!cabinets.length} onClick={() => { s.proposeServices(); setSheets('walls'); s.setView('plan') }}>Proponer puntos</button>}
+            <select value="" aria-label="Añadir un punto de instalación" onChange={(e) => { s.addService(e.target.value as ServiceType); followSelection() }}>
+              <option value="" disabled>Añadir punto</option>
+              {(Object.keys(SERVICES) as ServiceType[]).map((t) => <option key={t} value={t}>{SERVICES[t].name}</option>)}
+            </select>
+          </div>
+        </section>
         {!cabinets.length && <p className="hint">La cocina está vacía. Añade el primer mueble con sus medidas.</p>}
-        <button className="small-only" disabled={!cabinets.length} onClick={exportAll}>Exportar despiece de la cocina</button>
-        <button className="small-only" disabled={!cabinets.length} onClick={() => setChoosing(true)}>Exportar PDF</button>
       </aside>
 
-      <main ref={stage} data-view={view}>
-        <div className="canvas" style={{ visibility: view === 'plan' ? 'hidden' : 'visible' }}>
-          <Canvas shadows="percentage" frameloop="demand" dpr={[1, 2]} onPointerMissed={(e) => { if (e.type !== 'click' || walking) return; inParts ? setPicked(null) : s.select(null) }}>
-            <Lights fill={inParts ? 0.85 : 0.55} size={inParts && cab ? 2.6 : Math.max(room.w, room.d) * 0.00085} />
+      <main ref={stage} data-view={view} data-night={night && (view === 'kitchen' || walking)}>
+        <div className="canvas" style={{ visibility: view === 'plan' || view === 'shop' ? 'hidden' : 'visible' }}>
+          <Canvas shadows="percentage" frameloop="demand" dpr={[1, 2]} onCreated={(state) => { three.current = state }} onPointerMissed={(e) => { if (e.type !== 'click' || walking) return; inParts ? setPicked(null) : s.select(null) }}>
+            <Lights night={night && !inParts} fill={inParts ? 0.85 : 0.55} size={inParts && cab ? 2.6 : Math.max(room.w, room.d) * 0.00085} />
             {inParts && cab ? (
               <CabinetScene
                 cabinet={cab} explode={explode} open={openParts && !assembling} hideFronts={hideFronts && !assembling} numbers={numbers}
                 step={assembling ? stepAt : null} highlight={highlight} onPick={(id) => { setPicked(id); if (id && tab === 'config') setTab('pieces') }}
               />
             ) : (
-              <KitchenScene cabinets={cabinets} room={room} top={top} selected={selected} open={open} showTop={showTop} showWall={showWall} walk={walking} opened={walking ? opened : undefined} onSelect={walking ? toggleOpen : s.select} onOpen={openParts3D} onMove={s.move} />
+              <KitchenScene cabinets={cabinets} room={room} top={top} selected={selected} open={open} showTop={showTop} showWall={showWall} night={night} walk={walking} opened={walking ? opened : undefined} onSelect={walking ? toggleOpen : s.select} onOpen={openParts3D} onMove={s.move} />
             )}
           </Canvas>
         </div>
-        {view === 'plan' && <Plan cabinets={cabinets} room={room} top={top} selected={selected} onSelect={s.select} onOpen={openParts3D} onMove={s.move} onMoveOpening={(id, x) => s.patchOpening(id, { x })} />}
+        {view === 'plan' && sheets === 'floor' && <Plan cabinets={cabinets} room={room} top={top} selected={selected} onSelect={s.select} onOpen={openParts3D} onMove={s.move} onMoveOpening={(id, x) => s.patchOpening(id, { x })} onMoveService={s.patchService} />}
+        {view === 'plan' && sheets === 'walls' && (
+          <div className="elevations">
+            {ELEVATIONS.filter((v) => hasContent(v, cabinets, room) || hasServices(v, room)).map((v) => <WallElevation key={v.key + v.rot} view={v} cabinets={cabinets} room={room} top={top} services />)}
+            {room.services.length > 0 && <p className="hint">Los puntos de instalación se mueven en la planta, o con sus medidas al elegirlos en la lista. <button className="plain" onClick={s.proposeServices}>Volver a proponerlos según los muebles</button></p>}
+          </div>
+        )}
+        {view === 'plan' && (
+          <div className="tabs switch" role="group" aria-label="Tipo de plano">
+            <button aria-pressed={sheets === 'floor'} onClick={() => setSheets('floor')}>Planta</button>
+            <button aria-pressed={sheets === 'walls'} onClick={() => setSheets('walls')}>Alzados</button>
+          </div>
+        )}
+        {view === 'shop' && <BudgetView tab={money} onTab={(t) => { if (t === 'cut') mark('cut'); setMoney(t) }} />}
         {view === 'kitchen' && cab && <p className="overlay note">Arrastra {code.get(cab.id)} para moverlo {cab.wall === 'free' ? 'por el suelo' : 'por su pared'}.</p>}
         {walking && captured && <i className="aim" aria-hidden />}
         {walking && <p className="overlay note">{captured
@@ -176,6 +250,7 @@ export function App() {
             <Chip label="Abrir todo" on={open} set={(v) => { setOpen(v); setOpened(new Set()) }} />
             <Chip label="Encimera" on={showTop} set={setShowTop} />
             <Chip label="Altos" on={showWall} set={setShowWall} />
+            <Chip label="De noche" on={night} set={setNight} />
             {walking && document.fullscreenEnabled && <button className="chip" onClick={() => { if (document.fullscreenElement) document.exitFullscreen(); else stage.current.requestFullscreen().catch(console.error) }}>Pantalla completa</button>}
           </div>
         )}
@@ -197,7 +272,7 @@ export function App() {
       </main>
 
       <aside className="panel" aria-label={cab ? `Configurar ${cab.name}` : 'Configurar la cocina'}>
-        {cab ? (
+        {view === 'shop' ? <ShopForm /> : cab ? (
           <>
             <div className="head">
               <h2><b>{code.get(cab.id)}</b> {cab.name}</h2>
@@ -213,7 +288,7 @@ export function App() {
               </div>
             )}
             {(!inParts || tab === 'config') && <Inspector key={cab.id} c={cab} />}
-            {inParts && tab === 'pieces' && <Pieces cab={cab} code={code.get(cab.id)!} rows={rows} hardware={hardware} highlight={highlight} onPick={setPicked} />}
+            {inParts && tab === 'pieces' && <Pieces cab={cab} code={code.get(cab.id)!} rows={rows} hardware={hardware} highlight={highlight} onPick={setPicked} onCut={goCut} />}
             {assembling && (
               <ol className="steps">
                 {steps.map((st, i) => (
@@ -236,7 +311,15 @@ export function App() {
             </div>
             <OpeningForm key={opening.id} o={opening} />
           </>
-        ) : <RoomForm />}
+        ) : service ? (
+          <>
+            <div className="head">
+              <h2><b>{code.get(service.id)}</b> {SERVICES[service.type].name}</h2>
+              <div className="row"><button onClick={() => s.removeService(service.id)}>Eliminar</button></div>
+            </div>
+            <ServiceForm key={service.id} s={service} />
+          </>
+        ) : <><NextSteps list={todo} onHide={() => mark('hidden')} /><RoomForm /></>}
       </aside>
       {sheet && <Grip onClose={() => setSheet(null)} />}
       <div className="bar" role="group" aria-label="Paneles">
@@ -244,12 +327,14 @@ export function App() {
           Muebles{warnings.length > 0 && <em aria-label={`${warnings.length} avisos`}>{warnings.length}</em>}
         </button>
         <button aria-expanded={sheet === 'panel'} onClick={() => setSheet(sheet === 'panel' ? null : 'panel')}>
-          {cab || opening ? `Configurar ${code.get(selected!)}` : 'Estancia'}
+          {view === 'shop' ? 'Tarifas' : cab || opening || service ? `Configurar ${code.get(selected!)}` : 'Estancia'}
         </button>
         <button className="primary" onClick={() => setAdding(true)}>Añadir</button>
       </div>
       {adding && <AddDialog onClose={() => setAdding(false)} />}
-      {managing && <Projects onSave={save} saved={saved} onClose={() => setManaging(false)} />}
+      {still && <StillDialog kind={still} name={s.name || UNNAMED} night={night} three={getThree} onClose={() => setStill(null)} />}
+      {rival && s.others.some((o) => o.id === rival) && <CompareDialog a={s} b={s.others.find((o) => o.id === rival)!} onClose={() => setRival(null)} />}
+      {managing && <Projects onCompare={setRival} onSave={save} saved={saved} onClose={() => setManaging(false)} />}
       {choosing && <ExportDialog onExport={setReport} onClose={() => setChoosing(false)} />}
       {report && <Report include={report} onClose={closeReport} />}
     </div>
@@ -283,8 +368,8 @@ function Chip({ label, on, set }: { label: string; on: boolean; set: (v: boolean
   return <label className="chip"><input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />{label}</label>
 }
 
-function Pieces({ cab, code, rows, hardware, highlight, onPick }: {
-  cab: Cabinet; code: string; rows: ReturnType<typeof cutList>; hardware: ReturnType<typeof hardwareList>
+function Pieces({ cab, code, rows, hardware, highlight, onPick, onCut }: {
+  onCut: () => void; cab: Cabinet; code: string; rows: ReturnType<typeof cutList>; hardware: ReturnType<typeof hardwareList>
   highlight: ReadonlySet<string> | null; onPick: (id: string | null) => void
 }) {
   const on = (ids: string[]) => !!highlight && ids.some((id) => highlight.has(id))
@@ -314,6 +399,7 @@ function Pieces({ cab, code, rows, hardware, highlight, onPick }: {
         {!hardware.length && <li>Este mueble no lleva herrajes.</li>}
       </ul>
       <button onClick={() => download(`Despiece ${code}.csv`, toCsv([{ code, cabinet: cab }]), 'text/csv')}>Exportar este mueble</button>
+      <button onClick={onCut}>Ver el corte de tableros</button>
     </div>
   )
 }
@@ -333,7 +419,8 @@ function AddDialog({ onClose }: { onClose: () => void }) {
     const look = like && { frontColor: like.frontColor, frontFinish: like.frontFinish, frontStyle: like.frontStyle, plinthColor: like.plinthColor, handle: { ...like.handle }, plinth: like.plinth }
     return { ...draft, ...look, wall }
   }, [cabinets, draft, wall])
-  const slot = useMemo(() => findSlot(cabinets, final, room), [cabinets, final, room])
+  const corner = useMemo(() => (final.ret ? findCorner(cabinets, final, room) : null), [cabinets, final, room])
+  const slot = useMemo(() => corner ?? findSlot(cabinets, final, room), [corner, cabinets, final, room])
   return (
     <dialog ref={ref} onClose={onClose} aria-labelledby="add-title">
       <form method="dialog" onSubmit={() => add({ ...final, ...(slot ?? {}) })}>
@@ -349,14 +436,14 @@ function AddDialog({ onClose }: { onClose: () => void }) {
           ))}
         </div>
         <div className="grid4">
-          <Num label="Ancho" value={draft.w} min={Math.max(150, draft.blind + 150)} max={2400} onChange={(w) => setDraft({ ...draft, w: w! })} />
+          <Num label="Ancho" value={draft.w} min={draft.ret ? draft.d + draft.frontT + 150 : Math.max(150, draft.blind + 150)} max={2400} onChange={(w) => setDraft({ ...draft, w: w! })} />
           <Num label="Alto" value={draft.h} min={lim.h[0]} max={lim.h[1]} onChange={(h) => setDraft({ ...draft, h: h! })} />
           <Num label="Fondo" value={draft.d} min={lim.d[0]} max={lim.d[1]} onChange={(d) => setDraft({ ...draft, d: d! })} />
           <Pick label="Ubicación" value={wall} options={WALLS} onChange={setWall} />
           <Price value={draft.price} onChange={(price) => setDraft({ ...draft, price })} />
         </div>
-        <p className={`hint${slot ? '' : ' warn'}`}>{slot
-          ? 'Se coloca en el primer sitio libre. Después puedes moverlo en la planta.'
+        <p className={`hint${slot && (corner || !final.ret) ? '' : ' warn'}`}>{slot
+          ? corner ? 'Se coloca en la primera esquina libre de la pared del fondo.' : final.ret ? 'No queda libre ninguna esquina del fondo con esas medidas. Se pondrá en la pared elegida y tendrás que moverlo.' : 'Se coloca en el primer sitio libre. Después puedes moverlo en la planta.'
           : 'No queda sitio libre ahí con esas medidas. Se añadirá encima de otro mueble y verás un aviso.'}</p>
         <div className="row end actions">
           <button type="button" onClick={() => ref.current.close()}>Cancelar</button>

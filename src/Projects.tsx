@@ -6,7 +6,7 @@ import { useStore } from './store.ts'
 const count = (n: number) => (n === 1 ? '1 mueble' : `${n} muebles`)
 
 /** Create, open, rename, load and save projects. */
-export function Projects({ onSave, saved, onClose }: { onSave: () => void; saved: boolean; onClose: () => void }) {
+export function Projects({ onSave, onCompare, saved, onClose }: { onSave: () => void; onCompare: (id: string) => void; saved: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null!)
   const file = useRef<HTMLInputElement>(null!)
   const s = useStore()
@@ -42,6 +42,7 @@ export function Projects({ onSave, saved, onClose }: { onSave: () => void; saved
         </div>
         <button className="primary" onClick={onSave} aria-live="polite">{saved ? 'Guardado' : 'Guardar JSON'}</button>
         <small>ID {s.id}, {count(s.cabinets.length)}</small>
+        <button onClick={() => { s.copyProject(); close() }}>Probar una variante</button>
       </div>
 
       {s.others.length > 0 && <>
@@ -51,6 +52,7 @@ export function Projects({ onSave, saved, onClose }: { onSave: () => void; saved
             <li key={p.id}>
               <span><b>{p.name || UNNAMED}</b><small>ID {p.id}, {count(p.cabinets.length)}</small></span>
               <button onClick={() => { s.openProject(p.id); close() }} aria-label={`Abrir ${p.name || UNNAMED}`}>Abrir</button>
+              <button onClick={() => { onCompare(p.id); close() }} aria-label={`Comparar con ${p.name || UNNAMED}`}>Comparar</button>
               <button onClick={() => { if (confirm(`¿Eliminar «${p.name || UNNAMED}» de este navegador? No se puede deshacer.`)) s.removeProject(p.id) }} aria-label={`Eliminar ${p.name || UNNAMED}`}>Eliminar</button>
             </li>
           ))}

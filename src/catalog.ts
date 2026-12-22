@@ -4,6 +4,7 @@ export const KIND_LABEL: Record<Kind, string> = { base: 'Bajo', wall: 'Alto', ta
 export const ZONE_LABEL: Record<ZoneType, string> = {
   door: 'Puerta', drawer: 'Cajón o gaveta', open: 'Hueco abierto', fixed: 'Frente fijo',
   oven: 'Horno', microwave: 'Microondas', fridge: 'Frigorífico integrado', dishwasher: 'Lavavajillas', hood: 'Campana',
+  pullout: 'Extraíble con cestas', bins: 'Cubos de reciclaje',
 }
 
 export const FRONT_SWATCHES: { name: string; color: string; finish: Finish }[] = [
@@ -31,7 +32,7 @@ export const zone = (type: ZoneType, h: number | null = null, o: Partial<Zone> =
 
 const common = {
   x: 0, z: 0, rot: 0, wall: 'back', elevation: 1480, plinth: 100, board: 19, frontT: 19, backT: 8,
-  backMode: 'groove', joint: 'confirmat', blind: 0, blindSide: 'left', fillerL: 0, fillerR: 0, sideL: false, sideR: false,
+  backMode: 'groove', joint: 'confirmat', blind: 0, blindSide: 'left', ret: 0, fillerL: 0, fillerR: 0, sideL: false, sideR: false,
   backPanel: false, equipment: 'none', frontStyle: 'slab', frontColor: '#3d5a4c', frontFinish: 'matte',
   bodyColor: '#efeeea', bodyFinish: 'matte', plinthColor: '#2c3a34', handle: { type: 'bar', color: '#c09a55', length: 200 },
 } as const
@@ -43,15 +44,21 @@ export const PRESETS: Record<string, Preset> = {
   sink: { label: 'Bajo fregadero', hint: 'Dos puertas y seno encastrado', make: () => ({ kind: 'base', w: 800, equipment: 'sink', zones: [zone('door', null, { doors: 2 })] }) },
   hob: { label: 'Bajo placa', hint: 'Gavetas y placa de cocción', make: () => ({ kind: 'base', w: 900, equipment: 'hob', zones: [zone('drawer', 144), zone('drawer'), zone('drawer')] }) },
   corner: { label: 'Bajo rincón', hint: 'Parte ciega para la esquina', make: () => ({ kind: 'base', w: 1100, blind: 650, zones: [zone('door', null, { shelves: 1, hinge: 'right' })] }) },
+  cornerL: { label: 'Rincón en L', hint: 'Dos puertas y balda en L', make: () => ({ kind: 'base', w: 900, ret: 900, zones: [zone('door', null, { shelves: 1 })] }) },
+  pullout: { label: 'Extraíble estrecho', hint: 'Carro con cestas', make: () => ({ kind: 'base', w: 300, zones: [zone('pullout')] }) },
+  bins: { label: 'Bajo de reciclaje', hint: 'Carro con cubos', make: () => ({ kind: 'base', w: 450, zones: [zone('bins')] }) },
   dishwasher: { label: 'Lavavajillas', hint: 'Solo panel, sin armazón', make: () => ({ kind: 'base', w: 600, zones: [zone('dishwasher')] }) },
   openBase: { label: 'Bajo abierto', hint: 'Baldas a la vista', make: () => ({ kind: 'base', w: 400, topMode: 'panel', zones: [zone('open', null, { shelves: 2 })] }) },
   wallDoor: { label: 'Alto con puertas', hint: 'Dos puertas y dos baldas', make: () => ({ kind: 'wall', w: 800, zones: [zone('door', null, { doors: 2, shelves: 2 })] }) },
   wallLift: { label: 'Alto elevable', hint: 'Puerta que abre hacia arriba', make: () => ({ kind: 'wall', w: 800, h: 400, zones: [zone('door', null, { hinge: 'up' })] }) },
   wallGlass: { label: 'Alto vitrina', hint: 'Puerta de vidrio', make: () => ({ kind: 'wall', w: 500, zones: [zone('door', null, { glass: true, shelves: 2 })] }) },
   wallOpen: { label: 'Alto abierto', hint: 'Baldas a la vista', make: () => ({ kind: 'wall', w: 400, zones: [zone('open', null, { shelves: 2 })] }) },
+  wallCornerL: { label: 'Alto rincón en L', hint: 'Dos puertas y baldas en L', make: () => ({ kind: 'wall', w: 650, ret: 650, zones: [zone('door', null, { shelves: 2 })] }) },
   hood: { label: 'Alto campana', hint: 'Extractor integrado', make: () => ({ kind: 'wall', w: 900, zones: [zone('door', null, { doors: 2, shelves: 1 }), zone('hood', 110)] }) },
   ovenTall: { label: 'Columna horno', hint: 'Horno, microondas y gavetas', make: () => ({ kind: 'tall', w: 600, zones: [zone('door', null, { shelves: 0 }), zone('microwave', 390), zone('oven', 595), zone('drawer', 360), zone('drawer', 360)] }) },
   fridgeTall: { label: 'Columna frigorífico', hint: 'Combi integrado y altillo', make: () => ({ kind: 'tall', w: 600, zones: [zone('door'), zone('fridge', 1080), zone('fridge', 720)] }) },
+  pulloutTall: { label: 'Despensa extraíble', hint: 'Carro alto con cestas', make: () => ({ kind: 'tall', w: 300, zones: [zone('pullout')] }) },
+  shelving: { label: 'Estantería', hint: 'Baldas a la vista, poco fondo', make: () => ({ kind: 'tall', w: 800, d: 300, zones: [zone('open', null, { shelves: 5 })] }) },
   pantry: { label: 'Columna despensa', hint: 'Dos puertas y baldas', make: () => ({ kind: 'tall', w: 600, zones: [zone('door', null, { shelves: 3 }), zone('door', 720, { shelves: 1 })] }) },
 }
 
@@ -75,6 +82,7 @@ export const defaultRoom: Room = {
     makeOpening('window', { wall: 'left', x: 2700, w: 1200, h: 1200, sill: 950, leaves: 2 }),
     makeOpening('door', { wall: 'right', x: 2900 }),
   ],
+  services: [],
 }
 export const defaultTop: Worktop = { t: 30, overhang: 21, texture: 'marmol-claro', color: '#eeece7', splash: 630 }
 
