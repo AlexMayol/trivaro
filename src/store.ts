@@ -1,0 +1,172 @@
+import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
+import { defaultKitchen, defaultRoom, defaultTop, makeOpening, uid } from './catalog.ts'
+import { collide, extents, findOpeningSlot, findSlot, footprint, interferes, wallLength, type Cabinet, type Opening, type Room, type Worktop } from './model.ts'
+
+interface Doc { cabinets: Cabinet[]; room: Room; top: Worktop }
+export type View = 'kitchen' | 'plan' | 'parts'
+
+interface State extends Doc {
+  selected: string | null
+  view: View
+  past: Doc[]
+  select: (id: string | null) => void
+  setView: (v: View) => void
+  patch: (id: string, p: Partial<Cabinet>) => void
+  move: (id: string, x: number, z: number) => void
+  add: (c: Cabinet) => void
+  duplicate: (id: string) => void
+  remove: (id: string) => void
+  setRoom: (p: Partial<Room>) => void
+  setTop: (p: Partial<Worktop>) => void
+  addOpening: (type: Opening['type']) => void
+  patchOpening: (id: string, p: Partial<Opening>) => void
+  removeOpening: (id: string) => void
+  applyFinish: (from: Cabinet, sameKindOnly: boolean) => void
+  undo: () => void
+  reset: () => void
+}
+
+let lastTag = ''
+let lastTime = 0
+
+export const useStore = create<State>()(
+  persist(
+    (set, get) => {
+      /** Every document change goes through here so it can be undone. Bursts with one tag collapse. */
+      const edit = (tag: string, fn: (d: Doc) => Partial<Doc>) => {
+        const { cabinets, room, top, past } = get()
+        const now = Date.now()
+        const merge = tag === lastTag && now - lastTime < 800 && past.length > 0
+        lastTag = tag
+        lastTime = now
+        set({ ...fn({ cabinets, room, top }), past: merge ? past : [...past.slice(-59), { cabinets, room, top }] })
+      }
+      return {
+        cabinets: defaultKitchen(), room: defaultRoom, top: defaultTop,
+        selected: null, view: 'kitchen', past: [],
+        select: (selected) => set({ selected }),
+        setView: (view) => set((s) => ({ view, selected: view === 'parts' ? ((s.cabinets.find((c) => c.id === s.selected) ?? s.cabinets[0])?.id ?? null) : s.selected })),
+        patch: (id, p) => edit(`patch${id}${Object.keys(p)}`, ({ cabinets }) => {
+          const old = cabinets.find((c) => c.id === id)
+          if (!old) return {}
+          const next = { ...old, ...p }
+          const delta = extents(next).w - extents(old).w
+          return { cabinets: delta && old.wall === next.wall ? pushNeighbours(cabinets, old, next, delta) : cabinets.map((c) => (c.id === id ? next : c)) }
+        }),
+        move: (id, x, z) => edit(`move${id}`, ({ cabinets }) => ({ cabinets: cabinets.map((c) => (c.id === id ? { ...c, x, z } : c)) })),
+        add: (c) => { edit(`add${c.id}`, ({ cabinets }) => ({ cabinets: [...cabinets, c] })); set({ selected: c.id }) },
+        duplicate: (id) => {
+          const { cabinets, room, add } = get()
+          const c = cabinets.find((q) => q.id === id)
+          if (!c) return
+          const copy: Cabinet = { ...structuredClone(c), id: uid() }
+          add({ ...copy, ...(findSlot(cabinets, copy, room) ?? { x: c.x + extents(c).w }) })
+        },
+        remove: (id) => {
+          edit(`rm${id}`, ({ cabinets }) => ({ cabinets: cabinets.filter((c) => c.id !== id) }))
+          set((s) => ({ selected: s.view === 'parts' ? (s.cabinets[0]?.id ?? null) : null }))
+        },
+        setRoom: (p) => edit(`room${Object.keys(p)}`, ({ room }) => ({ room: { ...room, ...p } })),
+        setTop: (p) => edit(`top${Object.keys(p)}`, ({ top }) => ({ top: { ...top, ...p } })),
+        addOpening: (type) => {
+          const { cabinets, room } = get()
+          const o = makeOpening(type)
+          const slot = findOpeningSlot(cabinets, o, room, ['right', 'left', 'back', ...(room.front ? ['front' as const] : [])])
+          edit(`add${o.id}`, () => ({ room: { ...room, openings: [...room.openings, { ...o, ...(slot ?? { wall: 'right', x: 0 }) }] } }))
+          set((s) => ({ selected: o.id, view: s.view === 'parts' ? 'kitchen' : s.view }))
+        },
+        patchOpening: (id, p) => edit(`open${id}${Object.keys(p)}`, ({ room }) => ({
+          // An opening on the entrance side needs that wall to exist
+          room: { ...room, front: room.front || p.wall === 'front', openings: room.openings.map((o) => (o.id === id ? { ...o, ...p } : o)) },
+        })),
+        removeOpening: (id) => {
+          edit(`rm${id}`, ({ room }) => ({ room: { ...room, openings: room.openings.filter((o) => o.id !== id) } }))
+          set({ selected: null })
+        },
+        applyFinish: (f, sameKindOnly) => edit('finish', ({ cabinets }) => ({
+          cabinets: cabinets.map((c) => (sameKindOnly && c.kind !== f.kind ? c : {
+            ...c, frontColor: f.frontColor, frontFinish: f.frontFinish, frontStyle: f.frontStyle,
+            // On open cabinets the interior is the visible finish, so it stays as chosen
+            ...(c.zones.every((z) => z.type === 'open') ? {} : { bodyColor: f.bodyColor, bodyFinish: f.bodyFinish }),
+            plinthColor: f.plinthColor, handle: { ...f.handle },
+          })),
+        })),
+        undo: () => {
+          const { past, selected } = get()
+          const d = past.at(-1)
+          if (!d) return
+          lastTag = ''
+          set({ ...d, past: past.slice(0, -1), selected: [...d.cabinets, ...d.room.openings].some((c) => c.id === selected) ? selected : null })
+        },
+        reset: () => { edit('reset', () => ({ cabinets: defaultKitchen(), room: defaultRoom, top: defaultTop })); set({ selected: null, view: 'kitchen' }) },
+      }
+    },
+    { name: 'cocina-3d', version: 1, partialize: ({ cabinets, room, top }) => ({ cabinets, room, top }),
+      // Rooms saved before doors and windows existed take the default ones
+      merge: (saved, now) => {
+        const s = saved as Partial<Doc> | undefined
+        return { ...now, ...s, room: { ...now.room, ...s?.room } }
+      },
+    },
+  ),
+)
+
+/** When a cabinet changes width, the ones touching its far end follow it. */
+function pushNeighbours(cabs: Cabinet[], old: Cabinet, next: Cabinet, delta: number): Cabinet[] {
+  const all = cabs.map((c) => (c.id === old.id ? next : c))
+  if (old.wall === 'free') {
+    if (old.rot % 180) return all
+    let edge = old.x + extents(old).w
+    const ids = new Set<string>()
+    for (const c of cabs.filter((q) => q.wall === 'free' && q.rot === old.rot && q.z === old.z && q.x > old.x).sort((a, b) => a.x - b.x))
+      if (Math.abs(c.x - edge) <= 2) { ids.add(c.id); edge = c.x + extents(c).w }
+    return all.map((c) => (ids.has(c.id) ? { ...c, x: c.x + delta } : c))
+  }
+  const layer = (c: Cabinet) => c.kind === 'wall'
+  let edge = old.x + extents(old).w
+  const ids = new Set<string>()
+  for (const c of cabs.filter((q) => q.wall === old.wall && layer(q) === layer(old) && q.x > old.x).sort((a, b) => a.x - b.x))
+    if (Math.abs(c.x - edge) <= 2) { ids.add(c.id); edge = c.x + extents(c).w }
+  return all.map((c) => (ids.has(c.id) ? { ...c, x: c.x + delta } : c))
+}
+
+/** Position after a drag: grid, then snapping to walls and neighbours, never inside another cabinet
+ * or over an opening. Blocking a door's swing is allowed: it shows as a warning. */
+export function snapMove(cabs: Cabinet[], c: Cabinet, room: Room, x: number, z: number): { x: number; z: number } {
+  const REACH = 45
+  const others = cabs.filter((o) => o.id !== c.id)
+  const f = footprint(c, room)
+  const [fw, fd] = [f.x1 - f.x0, f.z1 - f.z0]
+  const near = (v: number, targets: number[]) => {
+    const best = targets.reduce((a, t) => (Math.abs(t - v) < Math.abs(a - v) ? t : a), Infinity)
+    return Math.abs(best - v) <= REACH ? best : Math.round(v / 10) * 10
+  }
+  const rects = others.map((o) => footprint(o, room))
+  let next: { x: number; z: number }
+  if (c.wall === 'free') {
+    next = {
+      x: near(Math.min(Math.max(x, 0), room.w - fw), [0, room.w - fw, ...rects.flatMap((r) => [r.x0, r.x1, r.x0 - fw, r.x1 - fw])]),
+      z: near(Math.min(Math.max(z, 0), room.d - fd), [0, room.d - fd, ...rects.flatMap((r) => [r.z0, r.z1, r.z0 - fd, r.z1 - fd])]),
+    }
+  } else {
+    const back = c.wall === 'back'
+    const [len, own] = back ? [room.w, fw] : [room.d, fd]
+    const targets = rects.flatMap((r) => (back ? [r.x1, r.x0 - own] : [r.z1, r.z0 - own]))
+    next = { x: near(Math.min(Math.max(x, 0), len - own), [0, len - own, ...targets]), z: c.z }
+  }
+  const moved = { ...c, ...next }
+  const hits = others.some((o) => collide(moved, o, room) && !collide(c, o, room))
+    || room.openings.some((o) => interferes(moved, o, room) === 'covers' && interferes(c, o, room) !== 'covers')
+  return hits ? { x: c.x, z: c.z } : next
+}
+
+export const snapOpening = (o: Opening, room: Room, x: number) =>
+  Math.round(Math.min(Math.max(x, 0), Math.max(0, wallLength(o.wall, room) - o.w)) / 10) * 10
+
+/** Short codes (B1, A2, C1) in list order. */
+export function codes(cabs: Cabinet[]): Map<string, string> {
+  const count = { base: 0, wall: 0, tall: 0 }
+  const letter = { base: 'B', wall: 'A', tall: 'C' }
+  return new Map(cabs.map((c) => [c.id, `${letter[c.kind]}${++count[c.kind]}`]))
+}
