@@ -21,6 +21,10 @@ button:disabled { opacity: .45; cursor: default; }
 
 .app { height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) / 252px minmax(0, 1fr) 356px; background: var(--bench); }
 header { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; padding: 9px 16px; background: var(--paper); border-bottom: 1px solid var(--line); }
+header .project { flex-wrap: nowrap; align-items: center; gap: 10px; min-width: 0; }
+header h1 { white-space: nowrap; }
+.name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.name::after { content: ''; display: inline-block; width: 6px; height: 6px; margin: 0 2px 3px 9px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; rotate: 45deg; }
 nav, .tabs { display: flex; background: var(--bench); border-radius: 6px; padding: 3px; }
 nav button, .tabs button { border-color: transparent; background: none; padding: 5px 16px; }
 nav button[aria-pressed=true], .tabs button[aria-pressed=true] { background: var(--paper); border-color: var(--line); font-weight: 600; }
@@ -51,6 +55,8 @@ main { position: relative; min-width: 0; background: var(--stage); overflow: hid
 .overlay > * { pointer-events: auto; }
 .top { top: 14px; }
 .bottom { bottom: 16px; justify-content: center; align-items: center; }
+.aim { position: absolute; z-index: 10; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1.5px var(--ink); pointer-events: none; }
+main[data-view=walk] .note { width: fit-content; right: auto; max-width: calc(100% - 28px); padding: 5px 11px; border-radius: 4px; background: #ffffffe0; color: var(--ink); }
 .note { display: block; bottom: 12px; font-size: 14px; color: var(--soft); pointer-events: none; }
 .chip, .slider { display: flex; align-items: center; gap: 7px; background: var(--paper); border: 1px solid var(--line); border-radius: 4px; padding: 5px 11px; cursor: pointer; }
 .slider input { width: min(260px, 40vw); }
@@ -94,6 +100,12 @@ input[type=checkbox], input[type=radio], input[type=range] { accent-color: var(-
 .custom:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
 .custom input { opacity: 0; width: 100%; height: 100%; cursor: pointer; }
 
+.materials { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; min-width: 0; }
+.materials legend { font-size: 14px; color: var(--soft); margin-bottom: 5px; }
+.materials legend b { color: var(--ink); font-weight: 500; }
+.materials button { display: grid; align-content: start; gap: 4px; padding: 3px 3px 5px; font-size: 13px; line-height: 1.15; }
+.materials button[aria-pressed=true] { border-color: var(--blue); outline: 1px solid var(--blue); background: var(--blue-wash); font-weight: 500; }
+.materials i { height: 58px; border-radius: 2px; background-size: cover; background-position: center; box-shadow: inset 0 0 0 1px #0002; }
 .zones { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 12px; }
 .zones .hint { grid-column: 1 / -1; }
 .elevation { width: 100%; max-height: 330px; }
@@ -133,6 +145,16 @@ dialog { width: min(820px, calc(100vw - 24px)); max-height: calc(100dvh - 24px);
 dialog::backdrop { background: #1c282966; }
 dialog form { display: grid; gap: 16px; }
 dialog h2 { font-size: 20px; }
+.projects { max-width: 540px; }
+.projects > * + * { margin-top: 12px; }
+.projects h3 { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 15px; font-weight: 600; }
+.projects small { color: var(--soft); font-size: 13px; }
+.projects .current { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; align-items: end; }
+.projects .current small { grid-column: 1 / -1; }
+.projects li { display: flex; align-items: center; gap: 6px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.projects li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.projects li small { display: block; }
+.clash { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--red); border-radius: 4px; }
 .export { max-width: 540px; }
 .export .grid2 { align-items: start; }
 .export legend { font-weight: 600; margin-bottom: 5px; }
@@ -145,7 +167,8 @@ dialog h2 { font-size: 20px; }
 .presets label:has(:checked) { background: var(--blue-wash); }
 .presets small { display: block; color: var(--soft); font-size: 13px; }
 
-@media (max-width: 1080px) { .app { grid-template-columns: 210px minmax(0, 1fr) 320px; } }
+@media (max-width: 1240px) { header h1 { display: none; } }
+@media (max-width: 1080px) { .app { grid-template-columns: 210px minmax(0, 1fr) 320px; } nav button { padding-inline: 9px; } }
 .add { margin-top: 6px; }
 .add button { flex: 1; padding-inline: 6px; }
 
@@ -161,8 +184,8 @@ dialog h2 { font-size: 20px; }
     grid-template: 'header' auto 'main' minmax(0, 1fr) 'grip' auto 'sheet' auto 'bar' auto / minmax(0, 1fr);
     padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   }
-  header { grid-area: header; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 6px 10px; }
-  header h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  header { grid-area: header; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; padding: 6px 10px; }
+  header nav { grid-area: 2 / 1 / auto / -1; }
   nav button { flex: 1; padding-inline: 4px; white-space: nowrap; }
   main { grid-area: main; }
   .list, .panel { grid-area: sheet; display: none; height: var(--sheet, 46dvh); border: 0; padding: 4px 14px 18px; overscroll-behavior: contain; }
@@ -200,9 +223,10 @@ dialog h2 { font-size: 20px; }
   .step { left: 10px; right: 10px; width: auto; translate: none; padding: 6px; overflow: visible; }
   .step p { flex: 1; min-width: 0; }
   .note { bottom: 6px; font-size: 13px; }
+  main[data-view=walk] .note { left: 10px; max-width: calc(100% - 20px); }
 
   dialog { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; padding: 14px 14px 0; }
-  .export { max-width: none; }
+  .export, .projects { max-width: none; }
   .presets { grid-template-columns: 1fr; gap: 12px; }
   .presets fieldset { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; min-width: 0; }
   .presets label { align-items: center; min-height: 44px; }
@@ -213,6 +237,9 @@ dialog h2 { font-size: 20px; }
 }
 @media screen and (max-height: 500px) and (orientation: landscape) {
   .app { grid-template: 'header sheet' auto 'main sheet' minmax(0, 1fr) 'bar sheet' auto / minmax(0, 1fr) auto; }
+  header { grid-template-columns: minmax(70px, 1fr) auto auto; }
+  header nav { grid-area: auto; }
+  nav button { padding-inline: 7px; }
   .grip { display: none; }
   .list, .panel { height: auto; width: min(340px, 46vw); padding-top: 10px; border-left: 1px solid var(--line); }
   .bar { padding-block: 5px calc(5px + env(safe-area-inset-bottom)); }

@@ -6,8 +6,11 @@ import {
   assemblySteps, buildOpening, buildParts, buildWorktops, cutList, extents, footprint, openingOrigin, origin, WALL_T, wallLength, wallPieces,
   type Cabinet, type Opening, type Part, type Room, type RoomWall, type V3, type Worktop,
 } from './model.ts'
-import { concrete, Primitives, type Item, type Pose } from './primitives.tsx'
+import { isTouch, Primitives, type Item, type Pose } from './primitives.tsx'
+import { skinOf } from './skins.ts'
 import { snapMove } from './store.ts'
+import { find, FLOORS, WALLS } from './textures.ts'
+import { Walker } from './Walk.tsx'
 
 const MM = 0.001
 
@@ -47,10 +50,12 @@ function partsOf(c: Cabinet, t: number) {
 
 const NO_HIGHLIGHT = null
 
-export function KitchenScene({ cabinets, room, top, selected, open, showTop, showWall, instant, onSelect, onOpen, onMove }: {
+export function KitchenScene({ cabinets, room, top, selected, open, showTop, showWall, instant, walk, opened, onSelect, onOpen, onMove }: {
   cabinets: Cabinet[]; room: Room; top: Worktop; selected: string | null; open: boolean
   showTop: boolean; showWall: boolean; instant?: boolean; onSelect: (id: string | null) => void; onOpen: (id: string) => void
   onMove: (id: string, x: number, z: number) => void
+  walk?: boolean // first person: picking reports what to open instead of selecting
+  opened?: ReadonlySet<string> // cabinets and openings that do the opposite of `open`
 }) {
   const [hover, setHover] = useState<string | null>(null)
   const fov = useFov(38)
@@ -71,7 +76,7 @@ export function KitchenScene({ cabinets, room, top, selected, open, showTop, sho
     }
     return out
   }, [cabinets, room, top, showTop, showWall])
-  const pose = useMemo<Pose>(() => ({ open: open ? 1 : 0, explode: 0, step: null, highlight: NO_HIGHLIGHT, instant }), [open, instant])
+  const pose = useMemo<Pose>(() => ({ open: open ? 1 : 0, explode: 0, step: null, highlight: NO_HIGHLIGHT, instant, opened }), [open, instant, opened])
 
   const { grab, dragging } = useCabinetDrag(cabinets, room, onMove)
   useEffect(() => {
@@ -89,43 +94,38 @@ export function KitchenScene({ cabinets, room, top, selected, open, showTop, sho
     })?.id ?? null
   }
 
+  /** With the mouse free, the first click only captures it. */
+  const pick = (i: Item, e: ThreeEvent<MouseEvent>) => {
+    if (!walk) onSelect(ownerAt(i, e.point))
+    else if (i.owner && (document.pointerLockElement || isTouch(e))) onSelect(i.owner)
+  }
+
   const [w, d] = [room.w * MM, room.d * MM]
   const frame = (id: string | null) => cabinets.find((c) => c.id === id && (showWall || c.kind !== 'wall'))
   const sel = frame(selected), hov = hover !== selected ? frame(hover) : undefined
 
   return (
     <>
-      <PerspectiveCamera makeDefault fov={fov} near={0.05} far={60} position={[w * 0.34, 2.6, d / 2 + 4.3]} />
-      <OrbitControls makeDefault target={[0.12, 0.98, -0.35]} minDistance={0.8} maxDistance={14} maxPolarAngle={Math.PI / 2 - 0.02} />
-      <Primitives items={items} pose={pose} onPick={(i, e) => onSelect(ownerAt(i, e.point))} onOpen={(i) => i.owner && onOpen(i.owner)}
+      {walk ? <Walker cabinets={cabinets} room={room} /> : <>
+        <PerspectiveCamera makeDefault fov={fov} near={0.05} far={60} position={[w * 0.34, 2.6, d / 2 + 4.3]} />
+        <OrbitControls makeDefault target={[0.12, 0.98, -0.35]} minDistance={0.8} maxDistance={14} maxPolarAngle={Math.PI / 2 - 0.02} />
+      </>}
+      <Primitives items={items} pose={pose} onPick={pick} onOpen={(i) => !walk && i.owner && onOpen(i.owner)}
         onGrab={(i, e) => {
           e.stopPropagation() // a cabinet hidden behind this one must not be grabbed
-          if (e.button === 0 && selected && ownerAt(i, e.point) === selected) grab(selected, e)
+          if (!walk && e.button === 0 && selected && ownerAt(i, e.point) === selected) grab(selected, e)
         }}
         onHover={(i) => setHover(i?.owner || null)} />
       {sel && <Outline c={sel} room={room} color="#2456c4" width={2.5} />}
       {hov && <Outline c={hov} room={room} color="#6d8fd8" width={1.2} />}
-      <Floor w={w} d={d} color={room.floorColor} />
+      <mesh rotation-x={-Math.PI / 2} receiveShadow>
+        <planeGeometry args={[w, d]} />
+        <primitive object={skinOf(find(FLOORS, room.floorTexture))} attach="material" color={room.floorColor} />
+      </mesh>
       {(['back', 'left', 'right', 'front'] as const).map((wall) => (wall !== 'front' || room.front) && (
-        <RoomSide key={wall} wall={wall} room={room} pose={pose} selected={selected} onSelect={onSelect} onHover={setHover} />
+        <RoomSide key={wall} wall={wall} room={room} pose={pose} selected={selected} onPick={walk ? pick : (i) => onSelect(i.owner)} onHover={setHover} />
       ))}
     </>
-  )
-}
-
-function Floor({ w, d, color }: { w: number; d: number; color: string }) {
-  const map = useMemo(() => {
-    const t = concrete.clone()
-    t.repeat.set(w / 2.2, d / 2.2)
-    t.needsUpdate = true
-    return t
-  }, [w, d])
-  useEffect(() => () => map.dispose(), [map])
-  return (
-    <mesh rotation-x={-Math.PI / 2} receiveShadow>
-      <planeGeometry args={[w, d]} />
-      <meshStandardMaterial color={color} roughness={0.7} map={map} />
-    </mesh>
   )
 }
 
@@ -199,9 +199,9 @@ function useCabinetDrag(cabinets: Cabinet[], room: Room, onMove: (id: string, x:
 }
 
 /** A wall with its doors and windows. Everything hides when the camera is behind it. */
-function RoomSide({ wall, room, pose, selected, onSelect, onHover }: {
+function RoomSide({ wall, room, pose, selected, onPick, onHover }: {
   wall: RoomWall; room: Room; pose: Pose; selected: string | null
-  onSelect: (id: string | null) => void; onHover: (id: string | null) => void
+  onPick: (i: Item, e: ThreeEvent<MouseEvent>) => void; onHover: (id: string | null) => void
 }) {
   const [facing, setFacing] = useState(true)
   useFrame(({ camera: { position: p } }) => {
@@ -242,16 +242,22 @@ function RoomSide({ wall, room, pose, selected, onSelect, onHover }: {
         return (
           <mesh key={Object.values(r).join()} position={p.position} rotation-y={p.ry} receiveShadow>
             <planeGeometry args={p.size} />
-            <meshStandardMaterial color={room.wallColor} roughness={0.95} />
+            <primitive object={skinOf(find(WALLS, room.wallTexture))} attach="material" color={room.wallColor} />
           </mesh>
         )
       })}
       {openings.map((o) => {
         const len = wallLength(wall, room)
         const p = plane({ x0: Math.max(0, o.x), x1: Math.min(len, o.x + o.w), z0: o.sill, z1: o.sill + o.h }, WALL_T + 2)
-        return <mesh key={o.id} position={p.position} rotation-y={p.ry}><planeGeometry args={p.size} /><Outside o={o} /></mesh>
+        return <mesh key={o.id} position={p.position} rotation-y={p.ry} onClick={(e) => {
+          // An open door leaves its gap to be clicked
+          if (e.delta > (isTouch(e) ? 12 : 4)) return
+          e.stopPropagation()
+          const item = items.find((i) => i.owner === o.id)
+          if (item) onPick(item, e)
+        }}><planeGeometry args={p.size} /><Outside o={o} /></mesh>
       })}
-      {items.length > 0 && <Primitives items={items} pose={pose} onPick={(i) => onSelect(i.owner)} onHover={(i) => onHover(i?.owner ?? null)} />}
+      {items.length > 0 && <Primitives items={items} pose={pose} onPick={onPick} onHover={(i) => onHover(i?.owner ?? null)} />}
       {sel && <OpeningOutline o={sel} room={room} />}
     </>
   )

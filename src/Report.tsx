@@ -2,13 +2,15 @@
 // text stays selectable, drawings stay vector and to scale, and nothing leaves the device.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { FRONT_SWATCHES, HANDLE_SWATCHES, KIND_LABEL, TOP_SWATCHES, ZONE_LABEL } from './catalog.ts'
+import { FRONT_SWATCHES, HANDLE_SWATCHES, KIND_LABEL, ZONE_LABEL } from './catalog.ts'
 import { CabinetSheet, ELEVATIONS, hasContent, WallElevation } from './drawings.tsx'
 import { describeOpening, WALLS } from './Inspector.tsx'
 import { assemblySteps, budget, buildParts, cutList, euros, extents, findWarnings, hardwareList, openingCodes, resolveZones, type Cabinet, type Part, type Room, type V3, type Worktop, type Zone } from './model.ts'
 import { Plan } from './Plan.tsx'
+import { fileName, UNNAMED } from './project.ts'
 import { CabinetScene, KitchenScene } from './scenes.tsx'
 import { codes, useStore } from './store.ts'
+import { find, FLOORS, WALLS as WALL_MATERIALS, WORKTOPS } from './textures.ts'
 import { Studio, type Photo, type Shot } from './studio.tsx'
 
 const SECTIONS = {
@@ -50,7 +52,7 @@ export function ExportDialog({ onExport, onClose }: { onExport: (include: Includ
 }
 
 const nf = new Intl.NumberFormat('es', { maximumFractionDigits: 2 })
-const FINISH = { matte: 'mate', gloss: 'brillo', wood: 'madera', stone: 'piedra' }
+const FINISH = { matte: 'mate', gloss: 'brillo', wood: 'madera' }
 const HANDLE = { bar: 'Barra', knob: 'Pomo', cup: 'Concha', gola: 'Perfil gola', none: 'Sin tirador' }
 const FACING = { 0: 'la entrada', 180: 'el fondo', 270: 'la izquierda', 90: 'la derecha' }
 const WALL_NAME = { back: 'Pared del fondo', left: 'Pared izquierda', right: 'Pared derecha', front: 'Pared de entrada' }
@@ -121,7 +123,7 @@ function cabinetShots(c: Cabinet, include: Include): Shot[] {
 }
 
 export function Report({ include, onClose }: { include: Include; onClose: () => void }) {
-  const { cabinets, room, top } = useStore()
+  const { name, cabinets, room, top } = useStore()
   // The kitchen cannot change while the report is open, so this runs once
   const shots = useMemo(() => [...kitchenShots(cabinets, room, top, include), ...cabinets.flatMap((c) => cabinetShots(c, include))], [cabinets, room, top, include])
   const photos = useRef(new Map<string, Photo>())
@@ -140,11 +142,11 @@ export function Report({ include, onClose }: { include: Include; onClose: () => 
 
   useEffect(() => {
     const [all, title] = [photos.current, document.title]
-    document.title = `Cocina ${date.toLocaleDateString('sv')}` // browsers propose the title as file name
+    document.title = `${fileName(name)} ${date.toLocaleDateString('sv')}` // browsers propose the title as file name
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     addEventListener('keydown', key)
     return () => { document.title = title; removeEventListener('keydown', key); all.forEach((p) => URL.revokeObjectURL(p.url)); all.clear() }
-  }, [date, onClose])
+  }, [name, date, onClose])
 
   const print = useCallback(async () => {
     await Promise.all([document.fonts.ready, ...[...page.current.querySelectorAll('img')].map((i) => i.decode())])
@@ -161,7 +163,7 @@ export function Report({ include, onClose }: { include: Include; onClose: () => 
         {state === 'ready' && <><p>Elige «Guardar como PDF» como destino, con escala al 100 %.</p><button className="primary" onClick={print}>Guardar PDF</button><button onClick={onClose}>Cerrar</button></>}
       </div>
       {state === 'shooting' && <Studio shots={shots} onPhoto={onPhoto} onDone={onDone} />}
-      {state === 'ready' && <Pages cabinets={cabinets} room={room} top={top} photos={photos.current} include={include} date={date} />}
+      {state === 'ready' && <Pages name={name || UNNAMED} cabinets={cabinets} room={room} top={top} photos={photos.current} include={include} date={date} />}
     </div>,
     document.body,
   )
@@ -216,7 +218,7 @@ const mm = (...v: number[]) => `${v.map((n) => nf.format(n)).join(' × ')} mm`
 
 interface Doc { cabinets: Cabinet[]; room: Room; top: Worktop; photos: Photos; include: Include }
 
-function Pages({ cabinets, room, top, photos, include, date }: Doc & { date: Date }) {
+function Pages({ name, cabinets, room, top, photos, include, date }: Doc & { name: string; date: Date }) {
   const code = codes(cabinets), openCode = openingCodes(room.openings)
   const all = cabinets.map((c) => { const parts = buildParts(c); return { c, parts, rows: cutList(parts, c.frontT), hardware: hardwareList(parts) } })
   const warnings = findWarnings(cabinets, room)
@@ -241,16 +243,16 @@ function Pages({ cabinets, room, top, photos, include, date }: Doc & { date: Dat
   return (
     <article>
       <section>
-        <h1>Proyecto de cocina</h1>
+        <h1>{name}</h1>
         <p className="lead">{date.toLocaleDateString('es', { dateStyle: 'long' })}. {cabinets.length} {cabinets.length === 1 ? 'mueble' : 'muebles'} en una estancia de {mm(room.w, room.d)} y {nf.format(room.h)} mm de alto.</p>
         {prices && <p className="sum">Total del proyecto <b>{euros(total)}</b>{missing > 0 && <small>{missing} {missing === 1 ? 'mueble' : 'muebles'} sin precio</small>}</p>}
         <Picture photo={photos.get('general')!} caption="Vista general" />
         <Specs rows={[
-          ['Encimera', <Color key="c" hex={top.color} name={colorName(top.color, TOP_SWATCHES)} finish={top.finish} />],
+          ['Encimera', <Color key="c" hex={top.color} name={find(WORKTOPS, top.texture).name} />],
           ['Grueso y vuelo', `${nf.format(top.t)} mm, vuelo frontal de ${nf.format(top.overhang)} mm`],
           ['Aplacado', top.splash ? `${nf.format(top.splash)} mm de alto` : 'Sin aplacado'],
           ...(!prices || top.price == null ? [] : [['Precio de la encimera', euros(top.price)] as [string, ReactNode]]),
-          ['Paredes', <Color key="w" hex={room.wallColor} />], ['Suelo', <Color key="f" hex={room.floorColor} />],
+          ['Paredes', <Color key="w" hex={room.wallColor} name={find(WALL_MATERIALS, room.wallTexture).name} />], ['Suelo', <Color key="f" hex={room.floorColor} name={find(FLOORS, room.floorTexture).name} />],
           ...room.openings.map((o): [string, ReactNode] => [openCode.get(o.id)!, `${describeOpening(o, room)} mm. ${WALL_NAME[o.wall]}, a ${nf.format(o.x)} mm ${o.wall === 'back' || o.wall === 'front' ? 'de la izquierda' : 'del fondo'}${o.type === 'window' ? `, antepecho a ${nf.format(o.sill)} mm` : ''}${!prices || o.price == null ? '' : `. ${euros(o.price)}`}`]),
         ]} />
       </section>
@@ -264,7 +266,7 @@ function Pages({ cabinets, room, top, photos, include, date }: Doc & { date: Dat
             const open = c.zones.every((z) => z.type === 'open'), hex = open ? c.bodyColor : c.frontColor
             return <tr key={c.id}><td><b>{code.get(c.id)}</b></td><td>{c.name}</td><td>{WALLS.find(([w]) => w === c.wall)![1]}</td><td><Color hex={hex} name={colorName(hex, FRONT_SWATCHES)} /></td><td>{mm(c.w, c.h, c.d)}</td>{prices && <td>{price(c.price)}</td>}</tr>
           })}
-          {prices && top.price != null && <tr><td /><td>Encimera</td><td /><td><Color hex={top.color} name={colorName(top.color, TOP_SWATCHES)} /></td><td>{nf.format(top.t)} mm de grueso</td><td>{euros(top.price)}</td></tr>}
+          {prices && top.price != null && <tr><td /><td>Encimera</td><td /><td><Color hex={top.color} name={find(WORKTOPS, top.texture).name} /></td><td>{nf.format(top.t)} mm de grueso</td><td>{euros(top.price)}</td></tr>}
           {prices && room.openings.map((o) => o.price != null && <tr key={o.id}><td><b>{openCode.get(o.id)}</b></td><td>{o.type === 'door' ? 'Puerta' : 'Ventana'}</td><td>{WALL_NAME[o.wall]}</td><td><Color hex={o.color} name={colorName(o.color, FRONT_SWATCHES)} /></td><td>{mm(o.w, o.h)}</td><td>{euros(o.price)}</td></tr>)}
           {prices && <tr className="sumrow"><td colSpan={5}>Total del proyecto</td><td>{euros(total)}</td></tr>}</tbody>
         </table>

@@ -22,11 +22,6 @@ export const HANDLE_SWATCHES = [
   { name: 'Latón', color: '#c09a55' }, { name: 'Acero', color: '#c3c6c8' }, { name: 'Negro', color: '#222325' },
   { name: 'Cobre', color: '#b8704a' }, { name: 'Blanco', color: '#f2f1ed' },
 ]
-export const TOP_SWATCHES: { name: string; color: string; finish: Worktop['finish'] }[] = [
-  { name: 'Mármol claro', color: '#eeece7', finish: 'stone' }, { name: 'Granito gris', color: '#8f9190', finish: 'stone' },
-  { name: 'Piedra negra', color: '#3a3b3c', finish: 'stone' }, { name: 'Roble', color: '#cda274', finish: 'wood' },
-  { name: 'Laminado blanco', color: '#f3f2ee', finish: 'matte' },
-]
 
 let n = 0
 export const uid = () => `${Date.now().toString(36)}${(n++).toString(36)}${Math.random().toString(36).slice(2, 6)}`
@@ -75,13 +70,13 @@ export function makeOpening(type: Opening['type'], o: Partial<Opening> = {}): Op
 
 // ── The ready-made kitchen: L-shape with a column block and an island
 export const defaultRoom: Room = {
-  w: 4250, d: 4100, h: 2600, wallColor: '#e9e8e3', floorColor: '#b9b4aa', front: false,
+  w: 4250, d: 4100, h: 2600, wallTexture: 'pintura', wallColor: '#e9e8e3', floorTexture: 'microcemento', floorColor: '#b9b4aa', front: false,
   openings: [
     makeOpening('window', { wall: 'left', x: 2700, w: 1200, h: 1200, sill: 950, leaves: 2 }),
     makeOpening('door', { wall: 'right', x: 2900 }),
   ],
 }
-export const defaultTop: Worktop = { t: 30, overhang: 21, color: '#eeece7', finish: 'stone', splash: 630 }
+export const defaultTop: Worktop = { t: 30, overhang: 21, texture: 'marmol-claro', color: '#eeece7', splash: 630 }
 
 export function defaultKitchen(): Cabinet[] {
   const oak = { frontColor: '#cda274', frontFinish: 'wood' } as const

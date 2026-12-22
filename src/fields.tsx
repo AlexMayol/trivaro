@@ -1,5 +1,7 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import type { Finish } from './model.ts'
+import { thumbOf } from './skins.ts'
+import { find, type Material } from './textures.ts'
 
 export const Price = ({ value, onChange }: { value?: number | null; onChange: (price: number | null) => void }) =>
   <Num label="Precio" optional value={value ?? null} max={1000000} unit="€" placeholder="Sin precio" onChange={onChange} />
@@ -73,6 +75,27 @@ export function Swatches<F extends string = Finish>({ label, color, finish, opti
   )
 }
 
+/** Catalogue of textures, and the base colour they are tinted with. */
+export function Materials({ label, list, value, color, tints = [], onChange }: {
+  label: string; list: Material[]; value: string; color: string; tints?: { name: string; color: string }[]; onChange: (id: string, color: string) => void
+}) {
+  const on = find(list, value)
+  return (
+    <>
+      <fieldset className="materials">
+        <legend>{label} <b>{on.name}</b></legend>
+        {list.map((m) => (
+          <button key={m.id} type="button" aria-pressed={m === on} onClick={() => onChange(m.id, m.color)}>
+            <i style={{ backgroundImage: `url(${thumbOf(m)})` }} />{m.name}
+          </button>
+        ))}
+      </fieldset>
+      <Swatches label="Color" color={color} options={[{ name: 'Original', color: on.color }, ...tints.filter((t) => t.color !== on.color)]} onChange={(c) => onChange(on.id, c)} />
+    </>
+  )
+}
+
 export function Section({ title, children, open = true }: { title: string; children: ReactNode; open?: boolean }) {
-  return <details className="section" open={open}><summary>{title}</summary><div className="body">{children}</div></details>
+  const [shown, setShown] = useState(open) // a closed section costs nothing until it is opened
+  return <details className="section" open={open} onToggle={(e) => { if (e.currentTarget.open) setShown(true) }}><summary>{title}</summary><div className="body">{shown && children}</div></details>
 }

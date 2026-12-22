@@ -5,10 +5,12 @@ import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
-import type { Part, Shape, Surface } from './model.ts'
+import type { Finish, Part, Shape, Surface } from './model.ts'
+import { blend, textureOf } from './skins.ts'
+import { find, noise, WORKTOPS, type Material } from './textures.ts'
 
 export interface Item { key: string; owner: string; part: Part; base: THREE.Matrix4; step: number }
-export interface Pose { open: number; explode: number; step: number | null; highlight: ReadonlySet<string> | null; instant?: boolean }
+export interface Pose { open: number; explode: number; step: number | null; highlight: ReadonlySet<string> | null; instant?: boolean; opened?: ReadonlySet<string> }
 
 const R = 0.01
 const cyl = (axis: Shape) => {
@@ -21,20 +23,7 @@ const GEOMETRY: Record<Shape, THREE.BufferGeometry> = {
   box: new RoundedBoxGeometry(1, 1, 1, 1, R), cylX: cyl('cylX'), cylY: cyl('cylY'), cylZ: cyl('cylZ'),
 }
 
-// ── procedural, tileable greyscale textures, tinted by the instance colour
-function noise(px: number, py: number, seed: number) {
-  const g = Float32Array.from({ length: px * py }, (_, i) => {
-    const s = Math.sin((i + 1) * 127.1 + seed * 311.7) * 43758.5453
-    return s - Math.floor(s)
-  })
-  const f = (t: number) => t * t * (3 - 2 * t)
-  return (u: number, v: number) => {
-    const x = (((u % 1) + 1) % 1) * px, y = (((v % 1) + 1) % 1) * py
-    const xi = Math.floor(x), yi = Math.floor(y), fx = f(x - xi), fy = f(y - yi)
-    const at = (a: number, b: number) => g[(b % py) * px + (a % px)]
-    return (at(xi, yi) * (1 - fx) + at(xi + 1, yi) * fx) * (1 - fy) + (at(xi, yi + 1) * (1 - fx) + at(xi + 1, yi + 1) * fx) * fy
-  }
-}
+// ── wood of fronts and carcasses: procedural greyscale, tinted by the instance colour
 function texture(shade: (u: number, v: number) => number) {
   const S = 512
   const canvas = document.createElement('canvas')
@@ -60,22 +49,10 @@ const wood = (() => {
     return 0.8 + 0.09 * broad(u, v) + 0.07 * ring + 0.07 * mid(u, v) - 0.12 * Math.pow(fine(u, v), 3)
   })
 })()
-const stone = (() => {
-  const a = noise(4, 4, 7), b = noise(11, 11, 8), c = noise(60, 60, 9), mask = noise(3, 3, 12)
-  return texture((u, v) => {
-    // Few, thin, diagonal veins that fade in and out
-    const vein = 1 - Math.abs(Math.sin((u * 2 + v + a(u, v) * 0.55 + b(u, v) * 0.16) * Math.PI))
-    return 0.98 - 0.2 * Math.pow(vein, 26) * mask(u, v) - 0.06 * Math.pow(vein, 4) * mask(v, u) - 0.03 * c(u, v)
-  })
-})()
-export const concrete = (() => {
-  const a = noise(4, 4, 21), b = noise(14, 14, 22), c = noise(120, 120, 23)
-  return texture((u, v) => 0.86 + 0.07 * a(u, v) + 0.04 * b(u, v) + 0.03 * c(u, v))
-})()
-
 /** Real-size bevel and world-scale texture mapping for scaled unit boxes. */
-function patch(m: THREE.MeshStandardMaterial, tile: [number, number]) {
+function patch(m: THREE.MeshStandardMaterial, tile: [number, number], skin?: Material) {
   m.onBeforeCompile = (s) => {
+    if (skin) blend(s, skin)
     s.vertexShader = s.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec4 aRest;')
       .replace('#include <uv_vertex>', `#include <uv_vertex>
@@ -90,15 +67,14 @@ function patch(m: THREE.MeshStandardMaterial, tile: [number, number]) {
       .replace('#include <begin_vertex>', `vec3 corner = sign(position) * .5;
         vec3 transformed = corner + (position - corner) * (aRest.w / ${R.toFixed(3)}) / iS;`)
   }
-  m.customProgramCacheKey = () => `box${tile}`
+  m.customProgramCacheKey = () => `box${tile}${skin?.id ?? ''}`
   return m
 }
 
-const PARAMS: Record<Surface, THREE.MeshStandardMaterialParameters> = {
+const PARAMS: Record<Finish | 'metal' | 'glass', THREE.MeshStandardMaterialParameters> = {
   matte: { roughness: 0.62 },
   gloss: { roughness: 0.12 },
   wood: { roughness: 0.58, map: wood },
-  stone: { roughness: 0.28, map: stone },
   metal: { roughness: 0.32, metalness: 0.95 },
   glass: { roughness: 0.05, transparent: true, opacity: 0.28, depthWrite: false },
 }
@@ -107,8 +83,9 @@ function material(shape: Shape, surface: Surface) {
   const key = `${shape === 'box' ? 'box' : 'cyl'}|${surface}`
   let m = materials.get(key)
   if (!m) {
-    const std = new THREE.MeshStandardMaterial(PARAMS[surface])
-    m = shape === 'box' ? patch(std, surface === 'stone' ? [1.6, 1.6] : [0.7, 1.9]) : std
+    const skin = surface.startsWith('top-') ? find(WORKTOPS, surface.slice(4)) : undefined
+    const std = new THREE.MeshStandardMaterial(skin ? { roughness: skin.rough, map: textureOf(skin) } : PARAMS[surface as Finish])
+    m = shape === 'box' ? patch(std, skin?.size ?? [0.7, 1.9], skin) : std
     materials.set(key, m)
   }
   return m
@@ -142,7 +119,7 @@ function partMatrix(p: Part, e: number, o: number, out: THREE.Matrix4) {
 }
 
 /** Fingers wobble more than a mouse and never hover. */
-const isTouch = (e: ThreeEvent<MouseEvent>) => (e.nativeEvent as PointerEvent).pointerType === 'touch'
+export const isTouch = (e: ThreeEvent<MouseEvent>) => (e.nativeEvent as PointerEvent).pointerType === 'touch'
 
 interface BatchProps {
   shape: Shape; surface: Surface; items: Item[]; pose: Pose
@@ -175,7 +152,7 @@ function Batch({ shape, surface, items, pose, onPick, onOpen, onHover, onGrab }:
     for (const it of items) {
       if (pose.step != null && it.step > pose.step) { state.current.delete(it.key); continue }
       const te = pose.step == null ? pose.explode : 0
-      const to = it.part.motion ? pose.open : 0
+      const to = !it.part.motion ? 0 : pose.opened?.has(it.owner) ? 1 - pose.open : pose.open
       let s = state.current.get(it.key)
       // Parts of the current assembly step fly in from their exploded position
       if (!s) state.current.set(it.key, (s = { e: pose.step === it.step ? 1 : te, o: to }))

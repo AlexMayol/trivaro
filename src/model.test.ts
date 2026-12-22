@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { defaultKitchen, defaultRoom as room, defaultTop as top, makeCabinet, makeOpening, PRESETS, zone } from './catalog.ts'
-import { snapMove } from './store.ts'
-import { assemblySteps, budget, buildOpening, buildParts, buildWorktops, cutList, extents, findSlot, findWarnings, hardwareList, resolveZones, toCsv, wallPieces, worktopRuns } from './model.ts'
+import { fromJson, tidy, toJson } from './project.ts'
+import { snapMove, useStore } from './store.ts'
+import { find, FLOORS, paint, WALLS, WORKTOPS } from './textures.ts'
+import { assemblySteps, budget, buildOpening, buildParts, buildWorktops, cutList, entrance, extents, findSlot, findWarnings, hardwareList, resolveZones, toCsv, walk, wallPieces, worktopRuns } from './model.ts'
 
 test('the ready-made kitchen has no clashes and forms three worktops', () => {
   const k = defaultKitchen()
@@ -148,4 +150,75 @@ test('the budget adds cabinets, openings and worktop to the cent', () => {
   const r = { ...room, openings: [makeOpening('door', { price: 320.55 })] }
   assert.deepEqual(budget(cabs, r, { ...top, price: 1000 }), { total: 1320.85, missing: 1 })
   assert.deepEqual(budget([], { ...room, openings: [] }, top), { total: 0, missing: 0 })
+})
+
+test('visitors start on free floor and never walk through cabinets or walls', () => {
+  const k = defaultKitchen()
+  const closed = { ...room, front: true }
+  let p = entrance(k, closed)
+  const go = (dx: number, dz: number, steps = 200) => { for (let i = 0; i < steps; i++) p = walk(k, closed, p, dx, dz) }
+  go(0, 50); assert.equal(p.z, room.d - 200) // entrance wall
+  go(0, -50); assert.ok(p.z >= 2648 + 200 && p.z < 2900) // island in front
+  const z = p.z
+  go(-50, -50); assert.ok(p.x < 1600 && p.z < z, 'slides along the island and round it')
+  go(0, -50); assert.ok(p.z >= 579 + 200) // back run
+  // A cabinet dropped on the visitor does not trap them
+  const trap = [makeCabinet('door', { wall: 'free', x: 1000, z: 1000 })]
+  assert.deepEqual(walk(trap, closed, { x: 1300, z: 1300 }, 50, 0), { x: 1350, z: 1300 })
+  // An open entrance lets them step back outside
+  assert.equal(walk([], { ...room, front: false }, { x: 1000, z: room.d }, 0, 500).z, room.d + 500)
+  assert.ok(entrance([], { ...room, w: 1000, d: 1000 }).x > 0)
+})
+
+test('every material repeats without a seam and the defaults exist', () => {
+  for (const list of [WORKTOPS, WALLS, FLOORS]) {
+    assert.equal(new Set(list.map((m) => m.id)).size, list.length)
+    for (const m of list) {
+      const at = (u: number, v: number) => { const o: [number, number, number] = [0, 1, 0]; m.paint(u, v, o); return o }
+      for (let i = 0; i < 200; i++) {
+        const u = (i * 0.6180339) % 1, v = (i * 0.7548776) % 1
+        for (const [x, y] of [[1, 0], [0, 1]]) at(u, v).forEach((c, k) => assert.ok(Math.abs(c - at(u + x, v + y)[k]) < 1e-6 && Number.isFinite(c), `${m.name} at ${u}, ${v}`))
+      }
+    }
+  }
+  assert.ok(paint(find(FLOORS, 'damero'), 8, 8).some((b) => b > 0))
+  for (const [list, id] of [[WORKTOPS, top.texture], [WALLS, room.wallTexture], [FLOORS, room.floorTexture]] as const) assert.equal(find(list, id).id, id)
+})
+
+test('a project survives the trip to JSON and back, whatever it contains', () => {
+  const cabinets = [...defaultKitchen(), ...Object.keys(PRESETS).map((k) => makeCabinet(k, { wall: 'free', rot: 270, x: 12.5, price: 99.95 }))]
+  const p = { id: 'abc1', name: 'Ático «Sol»', cabinets, room: { ...room, front: true, openings: [makeOpening('door', { price: 0 }), makeOpening('window')] }, top: { ...top, price: 10 } }
+  assert.deepEqual(fromJson(toJson(p)), p)
+})
+
+test('files that are not projects are refused and hostile values are tamed', () => {
+  const file = (o: object) => JSON.stringify({ format: 'taller-de-cocinas', version: 1, id: 'x', name: 'n', cabinets: [], ...o })
+  for (const bad of ['', '{', '[]', 'null', '{"cabinets":[]}', file({ version: 2 }), file({ cabinets: [{ kind: 'nope' }] }), file({ cabinets: [null] })]) assert.throws(() => fromJson(bad), Error, bad)
+  const c = { ...makeCabinet('door'), id: '"><script>', w: 1e12, h: -5, blind: 1e9, frontColor: 'url(https://x.test)', zones: Array(500).fill({ type: 'x', h: -1, shelves: 1e9 }) }
+  const p = fromJson(file({ id: '../../etc', name: 'n'.repeat(500), cabinets: [c, c], room: { w: 'x', wallTexture: '__proto__', openings: [{ w: 1e9 }] }, top: null }))
+  assert.match(p.id, /^[\w-]+$/)
+  assert.equal(p.name.length, 60)
+  assert.notEqual(p.cabinets[0].id, p.cabinets[1].id)
+  assert.equal(p.cabinets[0].zones.length, 8)
+  assert.equal(p.cabinets[0].frontColor, '#3d5a4c')
+  assert.equal(p.room.w, room.w)
+  assert.ok(buildParts(p.cabinets[0]).every((q) => q.size.every((v) => Number.isFinite(v) && v > 0)))
+})
+
+test('projects are switched without mixing them, and undo does not cross over', () => {
+  const s = () => useStore.getState()
+  const first = s().id, size = s().cabinets.length
+  s().newProject('Dos', false)
+  assert.deepEqual([s().name, s().cabinets.length, s().others.length], ['Dos', 0, 1])
+  s().add(makeCabinet('door'))
+  const second = s().id
+  s().openProject(first)
+  assert.deepEqual([s().cabinets.length, s().past.length, s().others[0].cabinets.length], [size, 0, 1])
+  s().undo()
+  assert.equal(s().id, first)
+  s().putProject({ ...s().others[0], name: 'Dos bis' }) // same id: replaces it
+  assert.deepEqual([s().id, s().name, s().others.length], [second, 'Dos bis', 1])
+  // A kitchen saved before projects existed
+  const old = tidy({ name: 'Mi cocina', cabinets: defaultKitchen(), room: { ...room, wallTexture: undefined }, top: { color: '#3a3b3c', finish: 'stone' } })
+  assert.deepEqual([old.cabinets.length, old.room.wallTexture, old.top.texture, old.top.color], [18, 'pintura', 'marmol-claro', '#3a3b3c'])
 })

@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { FRONT_SWATCHES, HANDLE_SWATCHES, KIND_LABEL, TOP_SWATCHES, ZONE_LABEL, zone } from './catalog.ts'
-import { Check, Num, Pick, Price, Section, Swatches } from './fields.tsx'
-import { extents, findSlot, resolveZones, type Cabinet, type Finish, type Opening, type Room, type RoomWall, type Rot, type Wall, type Worktop, type Zone, type ZoneType } from './model.ts'
+import { FRONT_SWATCHES, HANDLE_SWATCHES, KIND_LABEL, ZONE_LABEL, zone } from './catalog.ts'
+import { Check, Materials, Num, Pick, Price, Section, Swatches } from './fields.tsx'
+import { extents, findSlot, resolveZones, type Cabinet, type Finish, type Opening, type Room, type RoomWall, type Rot, type Wall, type Zone, type ZoneType } from './model.ts'
 import { useStore } from './store.ts'
+import { FLOORS, WALLS as WALL_MATERIALS, WORKTOPS } from './textures.ts'
 
 export const WALLS: [Wall, string][] = [['back', 'Pared del fondo'], ['left', 'Pared izquierda'], ['right', 'Pared derecha'], ['free', 'Isla (libre)']]
 const FINISHES: [Finish, string][] = [['matte', 'Mate'], ['gloss', 'Brillo'], ['wood', 'Madera']]
@@ -202,11 +203,17 @@ export function RoomForm() {
           <Num label="Alto" value={room.h} min={2000} max={5000} onChange={(h) => setRoom({ h: h! })} />
         </div>
         <Check label="Cerrar la entrada con una pared" value={room.front} onChange={(front) => setRoom({ front })} />
-        <Swatches label="Paredes" color={room.wallColor} options={[{ name: 'Cal', color: '#e9e8e3' }, { name: 'Gris perla', color: '#cfd3d2' }, { name: 'Salvia claro', color: '#cdd4c6' }, { name: 'Azul humo', color: '#a9b7c2' }]} onChange={(wallColor) => setRoom({ wallColor })} />
-        <Swatches label="Suelo" color={room.floorColor} options={[{ name: 'Microcemento', color: '#b9b4aa' }, { name: 'Barro', color: '#b98b6d' }, { name: 'Pizarra', color: '#5d6364' }, { name: 'Claro', color: '#dedad1' }]} onChange={(floorColor) => setRoom({ floorColor })} />
       </Section>
-      <Section title="Encimera">
-        <Swatches<Worktop['finish']> label="Material" color={top.color} finish={top.finish} options={TOP_SWATCHES} onChange={(color, finish) => setTop(finish ? { color, finish } : { color })} />
+      <Section title="Paredes" open={false}>
+        <Materials label="Material" list={WALL_MATERIALS} value={room.wallTexture} color={room.wallColor} onChange={(wallTexture, wallColor) => setRoom({ wallTexture, wallColor })}
+          tints={[{ name: 'Cal', color: '#e9e8e3' }, { name: 'Gris perla', color: '#cfd3d2' }, { name: 'Salvia claro', color: '#cdd4c6' }, { name: 'Azul humo', color: '#a9b7c2' }, { name: 'Arcilla', color: '#c9a58f' }, { name: 'Verde bosque', color: '#4c6658' }]} />
+      </Section>
+      <Section title="Suelo" open={false}>
+        <Materials label="Material" list={FLOORS} value={room.floorTexture} color={room.floorColor} onChange={(floorTexture, floorColor) => setRoom({ floorTexture, floorColor })}
+          tints={[{ name: 'Claro', color: '#dedad1' }, { name: 'Arena', color: '#cbb796' }, { name: 'Barro', color: '#b98b6d' }, { name: 'Gris', color: '#9b9d9b' }, { name: 'Pizarra', color: '#5d6364' }]} />
+      </Section>
+      <Section title="Encimera" open={false}>
+        <Materials label="Material" list={WORKTOPS} value={top.texture} color={top.color} onChange={(texture, color) => setTop({ texture, color })} />
         <div className="grid3">
           <Num label="Grueso" value={top.t} min={8} max={100} onChange={(t) => setTop({ t: t! })} />
           <Num label="Vuelo frontal" value={top.overhang} min={0} max={400} onChange={(v) => setTop({ overhang: v! })} />

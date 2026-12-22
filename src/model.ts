@@ -10,7 +10,7 @@ export type Kind = 'base' | 'wall' | 'tall'
 export type Wall = 'back' | 'left' | 'right' | 'free'
 export type Rot = 0 | 90 | 180 | 270
 export type Finish = 'matte' | 'gloss' | 'wood'
-export type Surface = Finish | 'metal' | 'glass' | 'stone'
+export type Surface = Finish | 'metal' | 'glass' | `top-${string}` // worktop materials, by id
 export type ZoneType =
   | 'door' | 'drawer' | 'open' | 'fixed'
   | 'oven' | 'microwave' | 'fridge' | 'dishwasher' | 'hood'
@@ -84,11 +84,12 @@ export interface Opening {
 }
 
 export interface Room {
-  w: number; d: number; h: number; wallColor: string; floorColor: string
+  w: number; d: number; h: number
+  wallTexture: string; wallColor: string; floorTexture: string; floorColor: string // ids of textures.ts
   front: boolean // whether the entrance side is closed by a wall
   openings: Opening[]
 }
-export interface Worktop { t: number; overhang: number; color: string; finish: 'stone' | 'wood' | 'matte'; splash: number; price?: number | null }
+export interface Worktop { t: number; overhang: number; texture: string; color: string; splash: number; price?: number | null }
 
 export type Motion =
   | { type: 'hinge'; axis: 'x' | 'y'; pivot: V3; angle: number }
@@ -905,7 +906,7 @@ export function buildWorktops(cabs: Cabinet[], room: Room, top: Worktop): Part[]
   const out: Part[] = []
   const push = (id: string, name: string, r: Rect, y: number, h: number) =>
     out.push({
-      id, name, step: 'finish', shape: 'box', color: top.color, surface: top.finish, explode: [0, 0, 0],
+      id, name, step: 'finish', shape: 'box', color: top.color, surface: `top-${top.texture}`, explode: [0, 0, 0],
       size: [r.x1 - r.x0, h, r.z1 - r.z0], pos: [(r.x0 + r.x1) / 2, y + h / 2, (r.z0 + r.z1) / 2],
     })
   worktopRuns(cabs, room, top).forEach((run, i) => {
@@ -1004,4 +1005,41 @@ export function buildOpening(o: Opening): Part[] {
     }
   }
   return out
+}
+
+// ───────────────────────────── walking through the room
+
+export const EYE = 1600 // eye height of the visitor
+const BODY = 200 // half the width a person needs
+const PORCH = 2000 // how far one can step back through an open entrance
+
+/** Cabinets that a person standing at p would touch. */
+function blockers(cabs: Cabinet[], room: Room, p: { x: number; z: number }) {
+  return cabs.filter((c) => {
+    if (c.kind === 'wall' && c.elevation > EYE + 100) return false
+    const f = footprint(c, room)
+    return p.x > f.x0 - BODY && p.x < f.x1 + BODY && p.z > f.z0 - BODY && p.z < f.z1 + BODY
+  })
+}
+
+/** Position after a step. Walls and cabinets stop it on each axis separately, so one slides along them. */
+export function walk(cabs: Cabinet[], room: Room, from: { x: number; z: number }, dx: number, dz: number) {
+  // Someone caught inside a cabinet that was just placed there can still get out
+  const inside = new Set(blockers(cabs, room, from).map((c) => c.id))
+  const free = (p: { x: number; z: number }) => blockers(cabs, room, p).every((c) => inside.has(c.id))
+  const within = (v: number, max: number) => Math.min(Math.max(v, BODY), Math.max(BODY, max - BODY))
+  let p = from
+  const x = { x: within(from.x + dx, room.w), z: from.z }
+  if (free(x)) p = x
+  const z = { x: p.x, z: within(from.z + dz, room.d + (room.front ? 0 : PORCH)) }
+  return free(z) ? z : p
+}
+
+/** Free spot closest to the middle of the entrance side. */
+export function entrance(cabs: Cabinet[], room: Room) {
+  const door = { x: room.w / 2, z: room.d - 500 }
+  const spots = [door]
+  for (let x = BODY; x <= room.w - BODY; x += 100) for (let z = BODY; z <= room.d - BODY; z += 100) spots.push({ x, z })
+  const far = (p: { x: number; z: number }) => Math.hypot(p.x - door.x, p.z - door.z)
+  return spots.sort((a, b) => far(a) - far(b)).find((p) => !blockers(cabs, room, p).length) ?? door
 }

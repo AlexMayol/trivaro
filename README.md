@@ -17,5 +17,8 @@ npm run build
 - `src/primitives.tsx`: una `InstancedMesh` por forma y material, con render bajo demanda.
 - `src/scenes.tsx`: escena de la cocina y del despiece. `src/Plan.tsx`: planta en SVG.
 - `src/Report.tsx`: informe completo para «Guardar como PDF» del navegador. `src/studio.tsx` hace las fotos 3D en un lienzo oculto y `src/drawings.tsx` dibuja alzados y secciones a escala a partir de `buildParts`.
+- `src/Walk.tsx`: recorrido en primera persona. Los choques están en `walk()` de `src/model.ts`.
+- `src/textures.ts`: catálogo de materiales de encimera, paredes y suelo. Cada uno es una función que pinta un patrón repetible con su medida real; para añadir otro, agrega una entrada a `WORKTOPS`, `WALLS` o `FLOORS`. `src/skins.ts` los pasa a la GPU.
 - `src/styles.css`: por debajo de 820 px de ancho o 500 px de alto cambia al diseño móvil, con un panel junto al visor.
-- `src/store.ts`: estado con deshacer, guardado en `localStorage`.
+- `src/store.ts`: estado con deshacer. El proyecto abierto y los demás se guardan solos en `localStorage`.
+- `src/project.ts`: formato JSON de los proyectos. Todo lo que se carga pasa por `tidy()`; un campo nuevo en el modelo debe añadirse también ahí.

@@ -2,14 +2,21 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { defaultKitchen, defaultRoom, defaultTop, makeOpening, uid } from './catalog.ts'
 import { collide, extents, findOpeningSlot, findSlot, footprint, interferes, wallLength, type Cabinet, type Opening, type Room, type Worktop } from './model.ts'
+import { tidy, type Doc, type Project } from './project.ts'
 
-interface Doc { cabinets: Cabinet[]; room: Room; top: Worktop }
-export type View = 'kitchen' | 'plan' | 'parts'
+export type View = 'kitchen' | 'walk' | 'plan' | 'parts'
 
-interface State extends Doc {
+interface State extends Project {
+  others: Project[] // the rest of the projects kept in this browser, last used first
   selected: string | null
   view: View
   past: Doc[]
+  rename: (name: string) => void
+  newProject: (name: string, sample: boolean) => void
+  openProject: (id: string) => void
+  /** Opens a project from a file. It takes the place of the one with the same id, if there is one. */
+  putProject: (p: Project) => void
+  removeProject: (id: string) => void
   select: (id: string | null) => void
   setView: (v: View) => void
   patch: (id: string, p: Partial<Cabinet>) => void
@@ -42,7 +49,18 @@ export const useStore = create<State>()(
         lastTime = now
         set({ ...fn({ cabinets, room, top }), past: merge ? past : [...past.slice(-59), { cabinets, room, top }] })
       }
+      const show = (p: Project) => {
+        const { id, name, cabinets, room, top, others } = get()
+        lastTag = ''
+        set({ ...p, others: [{ id, name, cabinets, room, top }, ...others].filter((o) => o.id !== p.id), past: [], selected: null, view: 'kitchen' })
+      }
       return {
+        id: uid(), name: 'Mi cocina', others: [],
+        rename: (name) => set({ name }),
+        newProject: (name, sample) => show({ id: uid(), name, cabinets: sample ? defaultKitchen() : [], room: sample ? defaultRoom : { ...defaultRoom, openings: [] }, top: defaultTop }),
+        openProject: (id) => { const p = get().others.find((o) => o.id === id); if (p) show(p) },
+        putProject: show,
+        removeProject: (id) => set((s) => ({ others: s.others.filter((o) => o.id !== id) })),
         cabinets: defaultKitchen(), room: defaultRoom, top: defaultTop,
         selected: null, view: 'kitchen', past: [],
         select: (selected) => set({ selected }),
@@ -102,15 +120,26 @@ export const useStore = create<State>()(
         reset: () => { edit('reset', () => ({ cabinets: defaultKitchen(), room: defaultRoom, top: defaultTop })); set({ selected: null, view: 'kitchen' }) },
       }
     },
-    { name: 'cocina-3d', version: 1, partialize: ({ cabinets, room, top }) => ({ cabinets, room, top }),
-      // Rooms saved before doors and windows existed take the default ones
+    { name: 'cocina-3d', version: 1, partialize: ({ id, name, cabinets, room, top, others }) => ({ id, name, cabinets, room, top, others }),
       merge: (saved, now) => {
-        const s = saved as Partial<Doc> | undefined
-        return { ...now, ...s, room: { ...now.room, ...s?.room } }
+        if (!saved) return now
+        const s = saved as { name?: string; others?: unknown[] }
+        // Before projects existed there was one kitchen, without a name
+        return { ...now, ...tidy({ ...s, name: s.name ?? now.name }), others: (s.others ?? []).map(tidy) }
       },
     },
   ),
 )
+
+if (typeof window !== 'undefined') {
+  useStore.setState({}) // writes a first visit, or a kitchen from before projects, so that its new id is kept
+  // Another tab saved: follow it, or the next change here would undo its work
+  addEventListener('storage', async (e) => {
+    if (e.key !== 'cocina-3d' || !e.newValue) return
+    await useStore.persist.rehydrate()
+    useStore.setState({ past: [], selected: null, view: 'kitchen' })
+  })
+}
 
 /** When a cabinet changes width, the ones touching its far end follow it. */
 function pushNeighbours(cabs: Cabinet[], old: Cabinet, next: Cabinet, delta: number): Cabinet[] {

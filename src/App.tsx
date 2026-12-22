@@ -5,21 +5,15 @@ import { Num, Pick, Price } from './fields.tsx'
 import { describe, describeOpening, Inspector, LIMITS, OpeningForm, RoomForm, WALLS } from './Inspector.tsx'
 import { assemblySteps, budget, buildParts, cutList, euros, findSlot, findWarnings, hardwareList, openingCodes, toCsv, type Cabinet, type Kind, type Wall } from './model.ts'
 import { Plan } from './Plan.tsx'
+import { download, fileName, saveFile, UNNAMED } from './project.ts'
+import { Projects } from './Projects.tsx'
 import { ExportDialog, Report, type Include } from './Report.tsx'
 import { CabinetScene, KitchenScene, Lights } from './scenes.tsx'
 import { codes, useStore, type View } from './store.ts'
 
-const VIEWS: [View, string][] = [['kitchen', 'Cocina 3D'], ['plan', 'Planta 2D'], ['parts', 'Despiece']]
+const VIEWS: [View, string][] = [['kitchen', 'Cocina 3D'], ['walk', 'Recorrido'], ['plan', 'Planta 2D'], ['parts', 'Despiece']]
 const WALL_NAME = { back: 'Fondo', left: 'Izquierda', right: 'Derecha', front: 'Entrada' }
 type Tab = 'config' | 'pieces' | 'assembly'
-
-function download(name: string, text: string) {
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }))
-  a.download = name
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
-}
 
 export function App() {
   const s = useStore()
@@ -30,6 +24,15 @@ export function App() {
   const warnings = useMemo(() => findWarnings(cabinets, room), [cabinets, room])
   const { total, missing } = useMemo(() => budget(cabinets, room, top), [cabinets, room, top])
   const [adding, setAdding] = useState(false)
+  const [managing, setManaging] = useState(false)
+  const [savedId, setSavedId] = useState('') // shows the confirmation only on the project that was saved
+  const saved = savedId === s.id
+  const save = useCallback(async () => {
+    const p = useStore.getState()
+    if (!(await saveFile(p))) return
+    setSavedId(p.id)
+    setTimeout(() => setSavedId(''), 2500)
+  }, [])
   const [choosing, setChoosing] = useState(false)
   const [report, setReport] = useState<Include | null>(null)
   const closeReport = useCallback(() => setReport(null), [])
@@ -37,6 +40,9 @@ export function App() {
   const [sheet, setSheet] = useState<'list' | 'panel' | null>(null)
   const followSelection = () => setSheet((v) => (v === 'list' ? 'panel' : v))
   const [open, setOpen] = useState(false)
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set()) // by hand, during a visit
+  const [captured, setCaptured] = useState(false)
+  const stage = useRef<HTMLElement>(null!)
   const [showTop, setShowTop] = useState(true)
   const [showWall, setShowWall] = useState(true)
   const [tab, setTab] = useState<Tab>('config')
@@ -47,23 +53,31 @@ export function App() {
   const [step, setStep] = useState(0)
   const [picked, setPicked] = useState<string | null>(null)
 
+  useEffect(() => {
+    const change = () => setCaptured(!!document.pointerLockElement)
+    document.addEventListener('pointerlockchange', change)
+    return () => document.removeEventListener('pointerlockchange', change)
+  }, [])
   useEffect(() => { setPicked(null); setStep(0) }, [selected])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement
+      if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); if (!document.querySelector('.report')) save(); return }
       if (el.matches('input:not([type=checkbox]):not([type=range]), textarea, select') || document.querySelector('dialog[open], .report')) return
       if ((e.metaKey || e.ctrlKey) && e.key === 'z') { e.preventDefault(); useStore.getState().undo() }
       if (e.key === 'Escape' && useStore.getState().view !== 'parts') useStore.getState().select(null)
     }
     addEventListener('keydown', key)
     return () => removeEventListener('keydown', key)
-  }, [])
+  }, [save])
 
   const parts = useMemo(() => (cab ? buildParts(cab) : []), [cab])
   const steps = useMemo(() => (cab ? assemblySteps(cab, parts) : []), [cab, parts])
   const rows = useMemo(() => (cab ? cutList(parts, cab.frontT) : []), [cab, parts])
   const hardware = useMemo(() => hardwareList(parts), [parts])
   const inParts = view === 'parts'
+  const walking = view === 'walk'
+  const toggleOpen = (id: string | null) => { if (id) setOpened((v) => { const n = new Set(v); if (!n.delete(id)) n.add(id); return n }) }
   const assembling = inParts && tab === 'assembly'
   const stepAt = Math.min(step, Math.max(0, steps.length - 1))
   // Highlight every identical piece, as the cut list groups them
@@ -73,13 +87,17 @@ export function App() {
     return new Set(group)
   }, [picked, rows, hardware, assembling])
 
-  const exportAll = () => download('despiece-cocina.csv', toCsv(cabinets.map((c) => ({ code: code.get(c.id)!, cabinet: c }))))
+  const exportAll = () => download(`Despiece ${fileName(s.name)}.csv`, toCsv(cabinets.map((c) => ({ code: code.get(c.id)!, cabinet: c }))), 'text/csv')
   const openParts3D = (id: string) => { s.select(id); s.setView('parts') }
 
   return (
     <div className="app" data-sheet={sheet ?? 'none'} inert={!!report}>
       <header>
-        <h1>Taller de cocinas</h1>
+        <div className="row project">
+          <h1>Taller de cocinas</h1>
+          <button className="name" title="Proyectos" aria-label={`Proyecto actual: ${s.name || UNNAMED}. Abrir proyectos`} onClick={() => setManaging(true)}>{s.name || UNNAMED}</button>
+          <button className="wide-only" onClick={save} aria-live="polite">{saved ? 'Guardado' : 'Guardar'}</button>
+        </div>
         <nav aria-label="Vistas">
           {VIEWS.map(([v, l]) => <button key={v} aria-pressed={view === v} disabled={v === 'parts' && !cabinets.length} onClick={() => s.setView(v)}>{l}</button>)}
         </nav>
@@ -133,9 +151,9 @@ export function App() {
         <button className="small-only" disabled={!cabinets.length} onClick={() => setChoosing(true)}>Exportar PDF</button>
       </aside>
 
-      <main data-view={view}>
+      <main ref={stage} data-view={view}>
         <div className="canvas" style={{ visibility: view === 'plan' ? 'hidden' : 'visible' }}>
-          <Canvas shadows="percentage" frameloop="demand" dpr={[1, 2]} onPointerMissed={(e) => { if (e.type !== 'click') return; inParts ? setPicked(null) : s.select(null) }}>
+          <Canvas shadows="percentage" frameloop="demand" dpr={[1, 2]} onPointerMissed={(e) => { if (e.type !== 'click' || walking) return; inParts ? setPicked(null) : s.select(null) }}>
             <Lights fill={inParts ? 0.85 : 0.55} size={inParts && cab ? 2.6 : Math.max(room.w, room.d) * 0.00085} />
             {inParts && cab ? (
               <CabinetScene
@@ -143,17 +161,22 @@ export function App() {
                 step={assembling ? stepAt : null} highlight={highlight} onPick={(id) => { setPicked(id); if (id && tab === 'config') setTab('pieces') }}
               />
             ) : (
-              <KitchenScene cabinets={cabinets} room={room} top={top} selected={selected} open={open} showTop={showTop} showWall={showWall} onSelect={s.select} onOpen={openParts3D} onMove={s.move} />
+              <KitchenScene cabinets={cabinets} room={room} top={top} selected={selected} open={open} showTop={showTop} showWall={showWall} walk={walking} opened={walking ? opened : undefined} onSelect={walking ? toggleOpen : s.select} onOpen={openParts3D} onMove={s.move} />
             )}
           </Canvas>
         </div>
         {view === 'plan' && <Plan cabinets={cabinets} room={room} top={top} selected={selected} onSelect={s.select} onOpen={openParts3D} onMove={s.move} onMoveOpening={(id, x) => s.patchOpening(id, { x })} />}
         {view === 'kitchen' && cab && <p className="overlay note">Arrastra {code.get(cab.id)} para moverlo {cab.wall === 'free' ? 'por el suelo' : 'por su pared'}.</p>}
-        {view === 'kitchen' && (
+        {walking && captured && <i className="aim" aria-hidden />}
+        {walking && <p className="overlay note">{captured
+          ? 'Clic para abrir o cerrar lo que tengas delante. Esc para soltar el ratón.'
+          : <><span className="mouse">Haz clic en la imagen para mirar con el ratón. Camina con WASD o las flechas; con Mayús, más deprisa.</span><span className="touch">Arrastra para mirar, toca el suelo para ir hasta allí y toca un mueble para abrirlo.</span></>}</p>}
+        {(view === 'kitchen' || walking) && (
           <div className="overlay top">
-            <Chip label="Abrir todo" on={open} set={setOpen} />
+            <Chip label="Abrir todo" on={open} set={(v) => { setOpen(v); setOpened(new Set()) }} />
             <Chip label="Encimera" on={showTop} set={setShowTop} />
             <Chip label="Altos" on={showWall} set={setShowWall} />
+            {walking && document.fullscreenEnabled && <button className="chip" onClick={() => { if (document.fullscreenElement) document.exitFullscreen(); else stage.current.requestFullscreen().catch(console.error) }}>Pantalla completa</button>}
           </div>
         )}
         {inParts && !assembling && (
@@ -226,6 +249,7 @@ export function App() {
         <button className="primary" onClick={() => setAdding(true)}>Añadir</button>
       </div>
       {adding && <AddDialog onClose={() => setAdding(false)} />}
+      {managing && <Projects onSave={save} saved={saved} onClose={() => setManaging(false)} />}
       {choosing && <ExportDialog onExport={setReport} onClose={() => setChoosing(false)} />}
       {report && <Report include={report} onClose={closeReport} />}
     </div>
@@ -289,7 +313,7 @@ function Pieces({ cab, code, rows, hardware, highlight, onPick }: {
         {hardware.map((h) => <li key={h.name} className={on(h.ids) ? 'on' : ''}><button aria-pressed={on(h.ids)} onClick={() => toggle(h.ids)}><b>{Math.ceil(h.qty)}</b> {h.name}</button></li>)}
         {!hardware.length && <li>Este mueble no lleva herrajes.</li>}
       </ul>
-      <button onClick={() => download(`despiece-${code}.csv`, toCsv([{ code, cabinet: cab }]))}>Exportar este mueble</button>
+      <button onClick={() => download(`Despiece ${code}.csv`, toCsv([{ code, cabinet: cab }]), 'text/csv')}>Exportar este mueble</button>
     </div>
   )
 }
