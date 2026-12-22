@@ -11,6 +11,44 @@ import { CabinetScene, KitchenScene } from './scenes.tsx'
 import { codes, useStore } from './store.ts'
 import { Studio, type Photo, type Shot } from './studio.tsx'
 
+const SECTIONS = {
+  'Toda la cocina': {
+    list: 'Lista de muebles', prices: 'Precios y total del proyecto', images: 'Imágenes 3D', plans: 'Plantas acotadas', walls: 'Alzados de paredes e isla',
+    boards: 'Total de tableros', allHardware: 'Total de herrajes',
+  },
+  'Ficha de cada mueble': {
+    photos: 'Imágenes 3D', specs: 'Características', sheet: 'Plano 2D a escala', exploded: 'Despiece y lista de piezas', hardware: 'Herrajes', build: 'Montaje paso a paso',
+  },
+} as const
+type Section = { [G in keyof typeof SECTIONS]: keyof (typeof SECTIONS)[G] }[keyof typeof SECTIONS]
+export type Include = ReadonlySet<Section>
+
+/** Asks what goes in the PDF. Everything starts ticked. */
+export function ExportDialog({ onExport, onClose }: { onExport: (include: Include) => void; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null!)
+  useEffect(() => { ref.current.showModal() }, [])
+  return (
+    <dialog ref={ref} className="export" onClose={onClose} aria-labelledby="export-title">
+      <form method="dialog" onSubmit={(e) => onExport(new Set(new FormData(e.currentTarget).getAll('section') as Section[]))}>
+        <h2 id="export-title">Exportar PDF</h2>
+        <p className="hint">Elige qué incluir. La portada, con la vista general y los datos de la estancia, va siempre.</p>
+        <div className="grid2">
+          {Object.entries(SECTIONS).map(([group, items]) => (
+            <fieldset key={group}>
+              <legend>{group}</legend>
+              {Object.entries(items).map(([key, label]) => <label key={key} className="check"><input type="checkbox" name="section" value={key} defaultChecked />{label}</label>)}
+            </fieldset>
+          ))}
+        </div>
+        <div className="row end actions">
+          <button type="button" onClick={() => ref.current.close()}>Cancelar</button>
+          <button className="primary" type="submit">Exportar PDF</button>
+        </div>
+      </form>
+    </dialog>
+  )
+}
+
 const nf = new Intl.NumberFormat('es', { maximumFractionDigits: 2 })
 const FINISH = { matte: 'mate', gloss: 'brillo', wood: 'madera', stone: 'piedra' }
 const HANDLE = { bar: 'Barra', knob: 'Pomo', cup: 'Concha', gola: 'Perfil gola', none: 'Sin tirador' }
@@ -26,7 +64,7 @@ const VIEWS: [key: string, caption: string][] = [
   ['air', 'Vista aérea'], ['air2', 'Vista aérea desde la izquierda'], ['top', 'Desde arriba'], ['open', 'Con puertas y cajones abiertos'], ['low', 'Sin muebles altos'],
 ]
 
-function kitchenShots(cabinets: Cabinet[], room: Room, top: Worktop): Shot[] {
+function kitchenShots(cabinets: Cabinet[], room: Room, top: Worktop, include: Include): Shot[] {
   const [w, d, h] = [room.w / 1000, room.d / 1000, room.h / 1000]
   const box = (y: number): V3[] => [-1, 1].flatMap((a) => [-1, 1].flatMap((b) => [0, y].map((v): V3 => [(a * w) / 2, v, (b * d) / 2])))
   const general: Shot['view'] = { from: [0.24, 0.26, 1], fit: box(h) }
@@ -41,7 +79,7 @@ function kitchenShots(cabinets: Cabinet[], room: Room, top: Worktop): Shot[] {
   }
   const light = { size: Math.max(room.w, room.d) * 0.00085, fill: 0.55 }
   const size: Shot['size'] = [1200, 750]
-  return VIEWS.map(([key]) => ({
+  return VIEWS.filter(([key]) => key === 'general' || include.has('images')).map(([key]) => ({
     key, light, size, dpr: 1.75, view: views[key],
     node: <KitchenScene cabinets={cabinets} room={room} top={top} selected={null} open={key === 'open'} showTop showWall={key !== 'low'} instant onSelect={noop} onOpen={noop} onMove={noop} />,
   }))
@@ -52,7 +90,7 @@ const FROM: V3 = [0.6, 0.32, 0.74]
 const WIDE: Shot['size'] = [1000, 750], TALL: Shot['size'] = [750, 1000]
 const sizeOf = (c: Cabinet) => (extents(c).h > extents(c).w * 1.5 ? TALL : WIDE)
 
-function cabinetShots(c: Cabinet): Shot[] {
+function cabinetShots(c: Cabinet, include: Include): Shot[] {
   const e = extents(c), parts = buildParts(c), steps = assemblySteps(c, parts), size = sizeOf(c)
   /** Corners of every part, moved by its explosion and by whatever its doors and drawers reach. */
   const corners = (k: number, open = false) => parts.flatMap((p) => {
@@ -71,19 +109,21 @@ function cabinetShots(c: Cabinet): Shot[] {
   })
   const still = [...corners(0), ...dims]
   return [
-    shot('closed', 1, still, {}),
-    shot('open', 1, corners(0, true), { open: true }),
-    shot('inside', 1, still, { hideFronts: true }),
-    shot('exploded', 1.8, corners(1), { explode: 1 }),
+    ...(include.has('photos') ? [
+      shot('closed', 1, still, {}),
+      shot('open', 1, corners(0, true), { open: true }),
+      shot('inside', 1, still, { hideFronts: true }),
+    ] : []),
+    ...(include.has('exploded') ? [shot('exploded', 1.8, corners(1), { explode: 1 })] : []),
     // The first frame of a step shows its parts still apart; `instant` puts them in place
-    ...steps.map((s, i) => shot(`step${i}`, 0.7, corners(0), { step: i, highlight: new Set(s.parts.map((p) => p.id)) })),
+    ...(include.has('build') ? steps : []).map((s, i) => shot(`step${i}`, 0.7, corners(0), { step: i, highlight: new Set(s.parts.map((p) => p.id)) })),
   ]
 }
 
-export function Report({ onClose }: { onClose: () => void }) {
+export function Report({ include, onClose }: { include: Include; onClose: () => void }) {
   const { cabinets, room, top } = useStore()
   // The kitchen cannot change while the report is open, so this runs once
-  const shots = useMemo(() => [...kitchenShots(cabinets, room, top), ...cabinets.flatMap(cabinetShots)], [cabinets, room, top])
+  const shots = useMemo(() => [...kitchenShots(cabinets, room, top, include), ...cabinets.flatMap((c) => cabinetShots(c, include))], [cabinets, room, top, include])
   const photos = useRef(new Map<string, Photo>())
   const [count, setCount] = useState(0)
   const [state, setState] = useState<'shooting' | 'ready' | 'failed'>('shooting')
@@ -121,7 +161,7 @@ export function Report({ onClose }: { onClose: () => void }) {
         {state === 'ready' && <><p>Elige «Guardar como PDF» como destino, con escala al 100 %.</p><button className="primary" onClick={print}>Guardar PDF</button><button onClick={onClose}>Cerrar</button></>}
       </div>
       {state === 'shooting' && <Studio shots={shots} onPhoto={onPhoto} onDone={onDone} />}
-      {state === 'ready' && <Pages cabinets={cabinets} room={room} top={top} photos={photos.current} date={date} />}
+      {state === 'ready' && <Pages cabinets={cabinets} room={room} top={top} photos={photos.current} include={include} date={date} />}
     </div>,
     document.body,
   )
@@ -174,13 +214,14 @@ const Specs = ({ rows }: { rows: [string, ReactNode][] }) => <dl>{rows.map(([k, 
 const price = (v?: number | null) => (v == null ? 'Sin precio' : euros(v))
 const mm = (...v: number[]) => `${v.map((n) => nf.format(n)).join(' × ')} mm`
 
-interface Doc { cabinets: Cabinet[]; room: Room; top: Worktop; photos: Photos }
+interface Doc { cabinets: Cabinet[]; room: Room; top: Worktop; photos: Photos; include: Include }
 
-function Pages({ cabinets, room, top, photos, date }: Doc & { date: Date }) {
+function Pages({ cabinets, room, top, photos, include, date }: Doc & { date: Date }) {
   const code = codes(cabinets), openCode = openingCodes(room.openings)
   const all = cabinets.map((c) => { const parts = buildParts(c); return { c, parts, rows: cutList(parts, c.frontT), hardware: hardwareList(parts) } })
   const warnings = findWarnings(cabinets, room)
   const { total, missing } = budget(cabinets, room, top)
+  const prices = include.has('prices'), plans = include.has('plans'), material = include.has('boards'), hardwareTotal = include.has('allHardware')
   const upper = cabinets.some((c) => c.kind === 'wall'), lower = cabinets.some((c) => c.kind !== 'wall')
   const views = ELEVATIONS.filter((v) => hasContent(v, cabinets, room))
 
@@ -202,57 +243,56 @@ function Pages({ cabinets, room, top, photos, date }: Doc & { date: Date }) {
       <section>
         <h1>Proyecto de cocina</h1>
         <p className="lead">{date.toLocaleDateString('es', { dateStyle: 'long' })}. {cabinets.length} {cabinets.length === 1 ? 'mueble' : 'muebles'} en una estancia de {mm(room.w, room.d)} y {nf.format(room.h)} mm de alto.</p>
-        <p className="sum">Total del proyecto <b>{euros(total)}</b>{missing > 0 && <small>{missing} {missing === 1 ? 'mueble' : 'muebles'} sin precio</small>}</p>
+        {prices && <p className="sum">Total del proyecto <b>{euros(total)}</b>{missing > 0 && <small>{missing} {missing === 1 ? 'mueble' : 'muebles'} sin precio</small>}</p>}
         <Picture photo={photos.get('general')!} caption="Vista general" />
         <Specs rows={[
           ['Encimera', <Color key="c" hex={top.color} name={colorName(top.color, TOP_SWATCHES)} finish={top.finish} />],
           ['Grueso y vuelo', `${nf.format(top.t)} mm, vuelo frontal de ${nf.format(top.overhang)} mm`],
           ['Aplacado', top.splash ? `${nf.format(top.splash)} mm de alto` : 'Sin aplacado'],
-          ...(top.price == null ? [] : [['Precio de la encimera', euros(top.price)] as [string, ReactNode]]),
+          ...(!prices || top.price == null ? [] : [['Precio de la encimera', euros(top.price)] as [string, ReactNode]]),
           ['Paredes', <Color key="w" hex={room.wallColor} />], ['Suelo', <Color key="f" hex={room.floorColor} />],
-          ...room.openings.map((o): [string, ReactNode] => [openCode.get(o.id)!, `${describeOpening(o, room)} mm. ${WALL_NAME[o.wall]}, a ${nf.format(o.x)} mm ${o.wall === 'back' || o.wall === 'front' ? 'de la izquierda' : 'del fondo'}${o.type === 'window' ? `, antepecho a ${nf.format(o.sill)} mm` : ''}${o.price == null ? '' : `. ${euros(o.price)}`}`]),
+          ...room.openings.map((o): [string, ReactNode] => [openCode.get(o.id)!, `${describeOpening(o, room)} mm. ${WALL_NAME[o.wall]}, a ${nf.format(o.x)} mm ${o.wall === 'back' || o.wall === 'front' ? 'de la izquierda' : 'del fondo'}${o.type === 'window' ? `, antepecho a ${nf.format(o.sill)} mm` : ''}${!prices || o.price == null ? '' : `. ${euros(o.price)}`}`]),
         ]} />
       </section>
 
-      <section>
-        <h2>Muebles y presupuesto</h2>
+      {include.has('list') && <section>
+        <h2>{prices ? 'Muebles y presupuesto' : 'Muebles'}</h2>
         {warnings.length > 0 && <ul className="warnings">{warnings.map((w) => <li key={w.text + w.ids}>{w.text}</li>)}</ul>}
-        <table className="prices">
-          <thead><tr><th>Código</th><th>Mueble</th><th>Ubicación</th><th>Color</th><th>Ancho × alto × fondo</th><th>Precio</th></tr></thead>
+        <table className={prices ? 'prices' : undefined}>
+          <thead><tr><th>Código</th><th>Mueble</th><th>Ubicación</th><th>Color</th><th>Ancho × alto × fondo</th>{prices && <th>Precio</th>}</tr></thead>
           <tbody>{cabinets.map((c) => {
             const open = c.zones.every((z) => z.type === 'open'), hex = open ? c.bodyColor : c.frontColor
-            return <tr key={c.id}><td><b>{code.get(c.id)}</b></td><td>{c.name}</td><td>{WALLS.find(([w]) => w === c.wall)![1]}</td><td><Color hex={hex} name={colorName(hex, FRONT_SWATCHES)} /></td><td>{mm(c.w, c.h, c.d)}</td><td>{price(c.price)}</td></tr>
+            return <tr key={c.id}><td><b>{code.get(c.id)}</b></td><td>{c.name}</td><td>{WALLS.find(([w]) => w === c.wall)![1]}</td><td><Color hex={hex} name={colorName(hex, FRONT_SWATCHES)} /></td><td>{mm(c.w, c.h, c.d)}</td>{prices && <td>{price(c.price)}</td>}</tr>
           })}
-          {top.price != null && <tr><td /><td>Encimera</td><td /><td><Color hex={top.color} name={colorName(top.color, TOP_SWATCHES)} /></td><td>{nf.format(top.t)} mm de grueso</td><td>{euros(top.price)}</td></tr>}
-          {room.openings.map((o) => o.price != null && <tr key={o.id}><td><b>{openCode.get(o.id)}</b></td><td>{o.type === 'door' ? 'Puerta' : 'Ventana'}</td><td>{WALL_NAME[o.wall]}</td><td><Color hex={o.color} name={colorName(o.color, FRONT_SWATCHES)} /></td><td>{mm(o.w, o.h)}</td><td>{euros(o.price)}</td></tr>)}
-          <tr className="sumrow"><td colSpan={5}>Total del proyecto</td><td>{euros(total)}</td></tr></tbody>
+          {prices && top.price != null && <tr><td /><td>Encimera</td><td /><td><Color hex={top.color} name={colorName(top.color, TOP_SWATCHES)} /></td><td>{nf.format(top.t)} mm de grueso</td><td>{euros(top.price)}</td></tr>}
+          {prices && room.openings.map((o) => o.price != null && <tr key={o.id}><td><b>{openCode.get(o.id)}</b></td><td>{o.type === 'door' ? 'Puerta' : 'Ventana'}</td><td>{WALL_NAME[o.wall]}</td><td><Color hex={o.color} name={colorName(o.color, FRONT_SWATCHES)} /></td><td>{mm(o.w, o.h)}</td><td>{euros(o.price)}</td></tr>)}
+          {prices && <tr className="sumrow"><td colSpan={5}>Total del proyecto</td><td>{euros(total)}</td></tr>}</tbody>
         </table>
-      </section>
+      </section>}
 
-      <section>
+      {include.has('images') && <section>
         <h2>Imágenes 3D</h2>
         {VIEWS.slice(1).map(([key, caption]) => <Picture key={key} photo={photos.get(key)!} caption={caption} />)}
-      </section>
+      </section>}
 
-      {lower && <section><h2>Planta de bajos y columnas</h2><Plan cabinets={cabinets} room={room} top={top} print={{ lower: true, upper: false }} /></section>}
-      {upper && <section><h2>Planta de altos</h2><Plan cabinets={cabinets} room={room} top={top} print={{ lower: false, upper: true }} /></section>}
-      {upper && lower && <section><h2>Planta completa</h2><Plan cabinets={cabinets} room={room} top={top} print={{ lower: true, upper: true }} /></section>}
-      {views.length > 0 && <section>{views.map((v) => <WallElevation key={v.key + v.rot} view={v} cabinets={cabinets} room={room} top={top} />)}</section>}
+      {plans && lower && <section><h2>Planta de bajos y columnas</h2><Plan cabinets={cabinets} room={room} top={top} print={{ lower: true, upper: false }} /></section>}
+      {plans && upper && <section><h2>Planta de altos</h2><Plan cabinets={cabinets} room={room} top={top} print={{ lower: false, upper: true }} /></section>}
+      {plans && upper && lower && <section><h2>Planta completa</h2><Plan cabinets={cabinets} room={room} top={top} print={{ lower: true, upper: true }} /></section>}
+      {include.has('walls') && views.length > 0 && <section>{views.map((v) => <WallElevation key={v.key + v.rot} view={v} cabinets={cabinets} room={room} top={top} />)}</section>}
 
-      {all.map(({ c, parts, rows, hardware: hw }) => <CabinetPages key={c.id} c={c} code={code.get(c.id)!} parts={parts} rows={rows} hardware={hw} photos={photos} />)}
+      {Object.keys(SECTIONS['Ficha de cada mueble']).some((k) => include.has(k as Section)) && all.map(({ c, parts, rows, hardware: hw }) => <CabinetPages key={c.id} c={c} code={code.get(c.id)!} parts={parts} rows={rows} hardware={hw} photos={photos} include={include} />)}
 
-      {cabinets.length > 0 && (
+      {(material || hardwareTotal) && (
         <section>
           <h2>Material total</h2>
-          <table>
+          {material && <><table>
             <thead><tr><th>Material</th><th>Color</th><th>Piezas</th><th>Superficie</th><th>Canto</th></tr></thead>
             <tbody>{[...boards.values()].sort((a, b) => a.material.localeCompare(b.material)).map((b) => (
               <tr key={b.material + b.color}><td>{b.material}</td><td><Color hex={b.color} name={colorName(b.color, BOARD_COLORS)} /></td><td>{b.pieces}</td><td>{nf.format(b.area)} m²</td><td>{b.edge ? `${nf.format(b.edge)} m` : 'No lleva'}</td></tr>
             ))}</tbody>
           </table>
-          <p className="caption">Superficie neta de las piezas, sin contar desperdicio de corte.</p>
-          <h3>Herrajes</h3>
-          <Hardware list={[...hardware].map(([name, qty]) => ({ name, qty }))} />
+          <p className="caption">Superficie neta de las piezas, sin contar desperdicio de corte.</p></>}
+          {hardwareTotal && <><h3>Herrajes</h3><Hardware list={[...hardware].map(([name, qty]) => ({ name, qty }))} /></>}
         </section>
       )}
     </article>
@@ -270,8 +310,8 @@ function zoneText(z: Zone, h: number) {
   return [ZONE_LABEL[z.type], `${Math.round(h)} mm de alto`, opening, z.type === 'door' && z.glass ? 'de vidrio' : '', shelves].filter(Boolean).join(', ')
 }
 
-function CabinetPages({ c, code, parts, rows, hardware, photos }: {
-  c: Cabinet; code: string; parts: Part[]; rows: ReturnType<typeof cutList>; hardware: ReturnType<typeof hardwareList>; photos: Photos
+function CabinetPages({ c, code, parts, rows, hardware, photos, include }: {
+  c: Cabinet; code: string; parts: Part[]; rows: ReturnType<typeof cutList>; hardware: ReturnType<typeof hardwareList>; photos: Photos; include: Include
 }) {
   const e = extents(c), heights = resolveZones(c), steps = assemblySteps(c, parts)
   const shot = (name: string) => photos.get(`${c.id}/${name}`)!
@@ -285,7 +325,7 @@ function CabinetPages({ c, code, parts, rows, hardware, photos }: {
   const area = rows.reduce((a, r) => a + (r.material.startsWith('Tablero') ? (r.qty * r.L * r.W) / 1e6 : 0), 0)
   const edge = rows.reduce((a, r) => a + r.edgeMm, 0) / 1000
   const specs: [string, ReactNode][] = [
-    ['Precio', price(c.price)],
+    ...(include.has('prices') ? [['Precio', price(c.price)] as [string, ReactNode]] : []),
     ['Tipo', KIND_LABEL[c.kind]],
     ['Cuerpo', `${mm(c.w, c.h, c.d)} (ancho × alto × fondo)`],
     ['Total ocupado', `${mm(e.w, e.h, e.d)}, con frentes${c.kind === 'wall' ? '' : ' y zócalo'}`],
@@ -307,22 +347,22 @@ function CabinetPages({ c, code, parts, rows, hardware, photos }: {
   return (
     <section className={`${sizeOf(c) === TALL ? 'tall' : ''} ${c.kind === 'tall' ? 'column' : ''}`}>
       <h2>{code}. {c.name}</h2>
-      <div className="trio">
+      {include.has('photos') && <div className="trio">
         <Picture photo={shot('closed')} caption="Cerrado" /><Picture photo={shot('open')} caption="Abierto" /><Picture photo={shot('inside')} caption="Sin frentes" />
-      </div>
-      <Specs rows={specs} />
-      <div className="sheet"><h3>Plano de {code}</h3><CabinetSheet c={c} /></div>
-      <div className="exploded"><h3>Despiece de {code}</h3><Picture photo={shot('exploded')} caption="Los números corresponden a la lista de piezas." /></div>
+      </div>}
+      {include.has('specs') && <Specs rows={specs} />}
+      {include.has('sheet') && <div className="sheet"><h3>Plano de {code}</h3><CabinetSheet c={c} /></div>}
+      {include.has('exploded') && <><div className="exploded"><h3>Despiece de {code}</h3><Picture photo={shot('exploded')} caption="Los números corresponden a la lista de piezas." /></div>
       <table>
         <thead><tr><th>Nº</th><th>Pieza</th><th>Ud</th><th>Material</th><th>Canto</th><th>Largo × ancho × grueso</th></tr></thead>
         <tbody>{rows.map((r) => <tr key={r.no}><td>{r.no}</td><td>{r.name}</td><td>{r.qty}</td><td>{r.material}</td><td>{r.edges}</td><td>{mm(r.L, r.W, r.T)}</td></tr>)}</tbody>
       </table>
-      <p className="caption">{nf.format(area)} m² de tablero y {nf.format(edge)} m de canto. Medidas finales, sin descontar el grueso del canto.</p>
-      <div className="keep"><h3>Herrajes de {code}</h3><Hardware list={hardware} /></div>
-      <h3>Montaje de {code}</h3>
+      <p className="caption">{nf.format(area)} m² de tablero y {nf.format(edge)} m de canto. Medidas finales, sin descontar el grueso del canto.</p></>}
+      {include.has('hardware') && <div className="keep"><h3>Herrajes de {code}</h3><Hardware list={hardware} /></div>}
+      {include.has('build') && <><h3>Montaje de {code}</h3>
       <ol className="build">{steps.map((s, i) => (
         <li key={s.key}><Picture photo={shot(`step${i}`)} caption=""><b>{i + 1}. {s.title}.</b> {s.text}</Picture></li>
-      ))}</ol>
+      ))}</ol></>}
     </section>
   )
 }

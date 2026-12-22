@@ -133,6 +133,11 @@ dialog { width: min(820px, calc(100vw - 24px)); max-height: calc(100dvh - 24px);
 dialog::backdrop { background: #1c282966; }
 dialog form { display: grid; gap: 16px; }
 dialog h2 { font-size: 20px; }
+.export { max-width: 540px; }
+.export .grid2 { align-items: start; }
+.export legend { font-weight: 600; margin-bottom: 5px; }
+.export .check { padding: 5px 0; }
+.check input { flex: none; }
 .presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 .presets legend { font-weight: 600; margin-bottom: 5px; }
 .presets label { display: flex; gap: 8px; padding: 5px 7px; border-radius: 4px; cursor: pointer; align-items: baseline; }
@@ -197,6 +202,7 @@ dialog h2 { font-size: 20px; }
   .note { bottom: 6px; font-size: 13px; }
 
   dialog { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; padding: 14px 14px 0; }
+  .export { max-width: none; }
   .presets { grid-template-columns: 1fr; gap: 12px; }
   .presets fieldset { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; min-width: 0; }
   .presets label { align-items: center; min-height: 44px; }

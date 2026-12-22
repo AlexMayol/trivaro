@@ -5,7 +5,7 @@ import { Num, Pick, Price } from './fields.tsx'
 import { describe, describeOpening, Inspector, LIMITS, OpeningForm, RoomForm, WALLS } from './Inspector.tsx'
 import { assemblySteps, budget, buildParts, cutList, euros, findSlot, findWarnings, hardwareList, openingCodes, toCsv, type Cabinet, type Kind, type Wall } from './model.ts'
 import { Plan } from './Plan.tsx'
-import { Report } from './Report.tsx'
+import { ExportDialog, Report, type Include } from './Report.tsx'
 import { CabinetScene, KitchenScene, Lights } from './scenes.tsx'
 import { codes, useStore, type View } from './store.ts'
 
@@ -30,8 +30,9 @@ export function App() {
   const warnings = useMemo(() => findWarnings(cabinets, room), [cabinets, room])
   const { total, missing } = useMemo(() => budget(cabinets, room, top), [cabinets, room, top])
   const [adding, setAdding] = useState(false)
-  const [exporting, setExporting] = useState(false)
-  const closeReport = useCallback(() => setExporting(false), [])
+  const [choosing, setChoosing] = useState(false)
+  const [report, setReport] = useState<Include | null>(null)
+  const closeReport = useCallback(() => setReport(null), [])
   // Small screens show one side panel at a time, next to the viewer. Wide layouts ignore this.
   const [sheet, setSheet] = useState<'list' | 'panel' | null>(null)
   const followSelection = () => setSheet((v) => (v === 'list' ? 'panel' : v))
@@ -76,7 +77,7 @@ export function App() {
   const openParts3D = (id: string) => { s.select(id); s.setView('parts') }
 
   return (
-    <div className="app" data-sheet={sheet ?? 'none'} inert={exporting}>
+    <div className="app" data-sheet={sheet ?? 'none'} inert={!!report}>
       <header>
         <h1>Taller de cocinas</h1>
         <nav aria-label="Vistas">
@@ -85,7 +86,7 @@ export function App() {
         <div className="row end">
           <button disabled={!s.past.length} onClick={s.undo}>Deshacer</button>
           <button className="wide-only" disabled={!cabinets.length} onClick={exportAll}>Exportar despiece</button>
-          <button className="wide-only" disabled={!cabinets.length} onClick={() => setExporting(true)}>Exportar PDF</button>
+          <button className="wide-only" disabled={!cabinets.length} onClick={() => setChoosing(true)}>Exportar PDF</button>
         </div>
       </header>
 
@@ -129,7 +130,7 @@ export function App() {
         </section>
         {!cabinets.length && <p className="hint">La cocina está vacía. Añade el primer mueble con sus medidas.</p>}
         <button className="small-only" disabled={!cabinets.length} onClick={exportAll}>Exportar despiece de la cocina</button>
-        <button className="small-only" disabled={!cabinets.length} onClick={() => setExporting(true)}>Exportar PDF</button>
+        <button className="small-only" disabled={!cabinets.length} onClick={() => setChoosing(true)}>Exportar PDF</button>
       </aside>
 
       <main data-view={view}>
@@ -225,7 +226,8 @@ export function App() {
         <button className="primary" onClick={() => setAdding(true)}>Añadir</button>
       </div>
       {adding && <AddDialog onClose={() => setAdding(false)} />}
-      {exporting && <Report onClose={closeReport} />}
+      {choosing && <ExportDialog onExport={setReport} onClose={() => setChoosing(false)} />}
+      {report && <Report include={report} onClose={closeReport} />}
     </div>
   )
 }
