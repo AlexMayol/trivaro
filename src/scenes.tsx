@@ -1,12 +1,13 @@
 import { Environment, Html, Lightformer, Line, OrbitControls, PerspectiveCamera } from '@react-three/drei'
-import { useFrame, useThree } from '@react-three/fiber'
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import {
-  assemblySteps, buildOpening, buildParts, buildWorktops, cutList, extents, openingOrigin, origin, WALL_T, wallLength, wallPieces,
+  assemblySteps, buildOpening, buildParts, buildWorktops, cutList, extents, footprint, openingOrigin, origin, WALL_T, wallLength, wallPieces,
   type Cabinet, type Opening, type Part, type Room, type RoomWall, type V3, type Worktop,
 } from './model.ts'
 import { concrete, Primitives, type Item, type Pose } from './primitives.tsx'
+import { snapMove } from './store.ts'
 
 const MM = 0.001
 
@@ -46,9 +47,10 @@ function partsOf(c: Cabinet, t: number) {
 
 const NO_HIGHLIGHT = null
 
-export function KitchenScene({ cabinets, room, top, selected, open, showTop, showWall, onSelect, onOpen }: {
+export function KitchenScene({ cabinets, room, top, selected, open, showTop, showWall, onSelect, onOpen, onMove }: {
   cabinets: Cabinet[]; room: Room; top: Worktop; selected: string | null; open: boolean
   showTop: boolean; showWall: boolean; onSelect: (id: string | null) => void; onOpen: (id: string) => void
+  onMove: (id: string, x: number, z: number) => void
 }) {
   const [hover, setHover] = useState<string | null>(null)
   const fov = useFov(38)
@@ -71,10 +73,21 @@ export function KitchenScene({ cabinets, room, top, selected, open, showTop, sho
   }, [cabinets, room, top, showTop, showWall])
   const pose = useMemo<Pose>(() => ({ open: open ? 1 : 0, explode: 0, step: null, highlight: NO_HIGHLIGHT }), [open])
 
+  const { grab, dragging } = useCabinetDrag(cabinets, room, onMove)
   useEffect(() => {
-    document.body.style.cursor = hover ? 'pointer' : ''
+    document.body.style.cursor = dragging ? 'grabbing' : !hover ? '' : hover === selected ? 'grab' : 'pointer'
     return () => { document.body.style.cursor = '' }
-  }, [hover])
+  }, [hover, selected, dragging])
+
+  /** Worktops belong to no cabinet: a hit on one counts for the base cabinet below. */
+  const ownerAt = (i: Item, p: THREE.Vector3) => {
+    if (i.owner) return i.owner
+    const x = p.x / MM + room.w / 2, z = p.z / MM + room.d / 2
+    return cabinets.find((c) => {
+      const f = footprint(c, room)
+      return c.kind === 'base' && x >= f.x0 && x <= f.x1 + 1 && z >= f.z0 && z <= f.z1 + 1
+    })?.id ?? null
+  }
 
   const [w, d] = [room.w * MM, room.d * MM]
   const frame = (id: string | null) => cabinets.find((c) => c.id === id && (showWall || c.kind !== 'wall'))
@@ -84,7 +97,12 @@ export function KitchenScene({ cabinets, room, top, selected, open, showTop, sho
     <>
       <PerspectiveCamera makeDefault fov={fov} near={0.05} far={60} position={[w * 0.34, 2.6, d / 2 + 4.3]} />
       <OrbitControls makeDefault target={[0.12, 0.98, -0.35]} minDistance={0.8} maxDistance={14} maxPolarAngle={Math.PI / 2 - 0.02} />
-      <Primitives items={items} pose={pose} onPick={(i) => onSelect(i.owner || null)} onOpen={(i) => i.owner && onOpen(i.owner)} onHover={(i) => setHover(i?.owner || null)} />
+      <Primitives items={items} pose={pose} onPick={(i, e) => onSelect(ownerAt(i, e.point))} onOpen={(i) => i.owner && onOpen(i.owner)}
+        onGrab={(i, e) => {
+          e.stopPropagation() // a cabinet hidden behind this one must not be grabbed
+          if (e.button === 0 && selected && ownerAt(i, e.point) === selected) grab(selected, e)
+        }}
+        onHover={(i) => setHover(i?.owner || null)} />
       {sel && <Outline c={sel} room={room} color="#2456c4" width={2.5} />}
       {hov && <Outline c={hov} room={room} color="#6d8fd8" width={1.2} />}
       <Floor w={w} d={d} color={room.floorColor} />
@@ -109,6 +127,75 @@ function Floor({ w, d, color }: { w: number; d: number; color: string }) {
       <meshStandardMaterial color={color} roughness={0.7} map={map} />
     </mesh>
   )
+}
+
+/**
+ * Drags the selected cabinet: along its wall, or over the floor when it stands free.
+ * Orbiting is paused meanwhile, and the grabbed point stays under the pointer.
+ */
+function useCabinetDrag(cabinets: Cabinet[], room: Room, onMove: (id: string, x: number, z: number) => void) {
+  const { camera, gl } = useThree()
+  const controls = useThree((s) => s.controls) as unknown as { enabled: boolean } | null
+  const [dragging, setDragging] = useState(false)
+  const live = useRef({ cabinets, room, onMove })
+  useLayoutEffect(() => { live.current = { cabinets, room, onMove } })
+  const stop = useRef<(() => void) | null>(null)
+  useEffect(() => () => stop.current?.(), [])
+
+  const grab = (id: string, e: ThreeEvent<PointerEvent>) => {
+    const c = cabinets.find((q) => q.id === id)
+    if (!c || stop.current) return
+    const from = e.point.clone()
+    const { pointerId, clientX, clientY } = e.nativeEvent
+    const slack = e.nativeEvent.pointerType === 'touch' ? 12 : 4 // same as a click, so selecting never nudges
+    const axis = c.wall === 'left' || c.wall === 'right' ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0)
+    const floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), -from.y)
+    const caster = new THREE.Raycaster(), hit = new THREE.Vector3()
+    let moving = false
+
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return
+      if (!moving && Math.hypot(ev.clientX - clientX, ev.clientY - clientY) <= slack) return
+      if (!moving) { moving = true; setDragging(true) }
+      const box = gl.domElement.getBoundingClientRect()
+      caster.setFromCamera(new THREE.Vector2(((ev.clientX - box.left) / box.width) * 2 - 1, 1 - ((ev.clientY - box.top) / box.height) * 2), camera)
+      let [x, z] = [c.x, c.z]
+      if (c.wall === 'free') {
+        // Near the horizon the floor point shoots off to infinity
+        if (!caster.ray.intersectPlane(floor, hit) || hit.distanceTo(camera.position) > 40) return
+        // Small sideways drift is ignored, so moving along one axis keeps the row straight
+        const sticky = (d: number, other: number) => (Math.abs(d) < 120 && Math.abs(other) > Math.abs(d) ? 0 : d)
+        const [dx, dz] = [(hit.x - from.x) / MM, (hit.z - from.z) / MM]
+        x += sticky(dx, dz)
+        z += sticky(dz, dx)
+      } else {
+        // Point of the wall axis closest to the pointer ray
+        const { origin: o, direction: r } = caster.ray
+        const b = axis.dot(r), w = from.clone().sub(o)
+        if (1 - b * b < 0.01) return // looking straight along the wall
+        x += (b * r.dot(w) - axis.dot(w)) / (1 - b * b) / MM
+      }
+      const { cabinets: all, room: now, onMove: commit } = live.current
+      const current = all.find((q) => q.id === id)
+      if (!current) return
+      const next = snapMove(all, current, now, x, z)
+      if (next.x !== current.x || next.z !== current.z) commit(id, next.x, next.z)
+    }
+    const end = (ev: PointerEvent) => { if (ev.pointerId === pointerId) stop.current?.() }
+    stop.current = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', end)
+      window.removeEventListener('pointercancel', end)
+      if (controls) controls.enabled = true
+      stop.current = null
+      setDragging(false)
+    }
+    if (controls) controls.enabled = false
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', end)
+    window.addEventListener('pointercancel', end)
+  }
+  return { grab, dragging }
 }
 
 /** A wall with its doors and windows. Everything hides when the camera is behind it. */

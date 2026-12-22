@@ -146,10 +146,11 @@ const isTouch = (e: ThreeEvent<MouseEvent>) => (e.nativeEvent as PointerEvent).p
 
 interface BatchProps {
   shape: Shape; surface: Surface; items: Item[]; pose: Pose
-  onPick?: (i: Item) => void; onOpen?: (i: Item) => void; onHover?: (i: Item | null) => void
+  onPick?: (i: Item, e: ThreeEvent<MouseEvent>) => void; onOpen?: (i: Item) => void; onHover?: (i: Item | null) => void
+  onGrab?: (i: Item, e: ThreeEvent<PointerEvent>) => void
 }
 
-function Batch({ shape, surface, items, pose, onPick, onOpen, onHover }: BatchProps) {
+function Batch({ shape, surface, items, pose, onPick, onOpen, onHover, onGrab }: BatchProps) {
   const mesh = useRef<THREE.InstancedMesh>(null!)
   const invalidate = useThree((s) => s.invalidate)
   const capacity = Math.ceil(items.length / 64) * 64
@@ -207,7 +208,8 @@ function Batch({ shape, surface, items, pose, onPick, onOpen, onHover }: BatchPr
     <instancedMesh
       key={capacity} ref={mesh} args={[geometry, material(shape, surface), capacity]}
       castShadow={surface !== 'glass'} receiveShadow frustumCulled={false}
-      onClick={onPick && ((e) => { if (e.delta > (isTouch(e) ? 12 : 4)) return; e.stopPropagation(); const i = at(e); if (i) onPick(i) })}
+      onClick={onPick && ((e) => { if (e.delta > (isTouch(e) ? 12 : 4)) return; e.stopPropagation(); const i = at(e); if (i) onPick(i, e) })}
+      onPointerDown={onGrab && ((e) => { const i = at(e); if (i) onGrab(i, e) })}
       onDoubleClick={onOpen && ((e) => { e.stopPropagation(); const i = at(e); if (i) onOpen(i) })}
       onPointerMove={onHover && ((e) => { if (isTouch(e)) return; e.stopPropagation(); onHover(at(e) ?? null) })}
       onPointerOut={onHover && (() => onHover(null))}

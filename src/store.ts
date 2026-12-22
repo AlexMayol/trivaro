@@ -131,34 +131,48 @@ function pushNeighbours(cabs: Cabinet[], old: Cabinet, next: Cabinet, delta: num
   return all.map((c) => (ids.has(c.id) ? { ...c, x: c.x + delta } : c))
 }
 
-/** Position after a drag: grid, then snapping to walls and neighbours, never inside another cabinet
- * or over an opening. Blocking a door's swing is allowed: it shows as a warning. */
+/** Position after a drag: grid, then snapping to walls and neighbours. If something is in the way it goes
+ * to the nearest side of it. Blocking a door's swing is allowed: it shows as a warning. */
 export function snapMove(cabs: Cabinet[], c: Cabinet, room: Room, x: number, z: number): { x: number; z: number } {
   const REACH = 45
   const others = cabs.filter((o) => o.id !== c.id)
   const f = footprint(c, room)
   const [fw, fd] = [f.x1 - f.x0, f.z1 - f.z0]
-  const near = (v: number, targets: number[]) => {
-    const best = targets.reduce((a, t) => (Math.abs(t - v) < Math.abs(a - v) ? t : a), Infinity)
-    return Math.abs(best - v) <= REACH ? best : Math.round(v / 10) * 10
+  const near = (v: number, max: number, targets: number[]) => {
+    const want = Math.min(Math.max(v, 0), Math.max(0, max))
+    const best = [0, max, ...targets].filter((t) => t >= 0 && t <= max).reduce((a, t) => (Math.abs(t - want) < Math.abs(a - want) ? t : a), Infinity)
+    return Math.abs(best - want) <= REACH ? best : Math.round(want / 10) * 10
+  }
+  const allowed = (p: { x: number; z: number }) => {
+    const moved = { ...c, ...p }
+    return !others.some((o) => collide(moved, o, room) && !collide(c, o, room))
+      && !room.openings.some((o) => interferes(moved, o, room) === 'covers' && interferes(c, o, room) !== 'covers')
   }
   const rects = others.map((o) => footprint(o, room))
+  const [maxX, maxZ] = [room.w - fw, room.d - fd]
   let next: { x: number; z: number }
+  let beside: { x: number; z: number }[]
   if (c.wall === 'free') {
     next = {
-      x: near(Math.min(Math.max(x, 0), room.w - fw), [0, room.w - fw, ...rects.flatMap((r) => [r.x0, r.x1, r.x0 - fw, r.x1 - fw])]),
-      z: near(Math.min(Math.max(z, 0), room.d - fd), [0, room.d - fd, ...rects.flatMap((r) => [r.z0, r.z1, r.z0 - fd, r.z1 - fd])]),
+      x: near(x, maxX, rects.flatMap((r) => [r.x0, r.x1, r.x0 - fw, r.x1 - fw])),
+      z: near(z, maxZ, rects.flatMap((r) => [r.z0, r.z1, r.z0 - fd, r.z1 - fd])),
     }
+    beside = rects
+      .flatMap((r) => [{ x: r.x0 - fw, z: next.z }, { x: r.x1, z: next.z }, { x: next.x, z: r.z0 - fd }, { x: next.x, z: r.z1 }])
+      .filter((p) => p.x >= 0 && p.x <= maxX && p.z >= 0 && p.z <= maxZ)
   } else {
     const back = c.wall === 'back'
-    const [len, own] = back ? [room.w, fw] : [room.d, fd]
-    const targets = rects.flatMap((r) => (back ? [r.x1, r.x0 - own] : [r.z1, r.z0 - own]))
-    next = { x: near(Math.min(Math.max(x, 0), len - own), [0, len - own, ...targets]), z: c.z }
+    const [max, own] = back ? [maxX, fw] : [maxZ, fd]
+    const targets = [
+      ...rects.flatMap((r) => (back ? [r.x1, r.x0 - own] : [r.z1, r.z0 - own])),
+      ...room.openings.filter((o) => o.wall === c.wall).flatMap((o) => [o.x - own, o.x + o.w]),
+    ]
+    next = { x: near(x, max, targets), z: c.z }
+    beside = targets.filter((t) => t >= 0 && t <= max).map((t) => ({ x: t, z: c.z }))
   }
-  const moved = { ...c, ...next }
-  const hits = others.some((o) => collide(moved, o, room) && !collide(c, o, room))
-    || room.openings.some((o) => interferes(moved, o, room) === 'covers' && interferes(c, o, room) !== 'covers')
-  return hits ? { x: c.x, z: c.z } : next
+  if (allowed(next)) return next
+  const far = (p: { x: number; z: number }) => Math.hypot(p.x - x, c.wall === 'free' ? p.z - z : 0)
+  return beside.filter(allowed).reduce((a, p) => (far(p) < far(a) ? p : a), { x: c.x, z: c.z })
 }
 
 export const snapOpening = (o: Opening, room: Room, x: number) =>

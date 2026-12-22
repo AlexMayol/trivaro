@@ -135,11 +135,12 @@ export function App() {
                 step={assembling ? stepAt : null} highlight={highlight} onPick={(id) => { setPicked(id); if (id && tab === 'config') setTab('pieces') }}
               />
             ) : (
-              <KitchenScene cabinets={cabinets} room={room} top={top} selected={selected} open={open} showTop={showTop} showWall={showWall} onSelect={s.select} onOpen={openParts3D} />
+              <KitchenScene cabinets={cabinets} room={room} top={top} selected={selected} open={open} showTop={showTop} showWall={showWall} onSelect={s.select} onOpen={openParts3D} onMove={s.move} />
             )}
           </Canvas>
         </div>
         {view === 'plan' && <Plan cabinets={cabinets} room={room} top={top} selected={selected} onSelect={s.select} onOpen={openParts3D} onMove={s.move} onMoveOpening={(id, x) => s.patchOpening(id, { x })} />}
+        {view === 'kitchen' && cab && <p className="overlay note">Arrastra {code.get(cab.id)} para moverlo {cab.wall === 'free' ? 'por el suelo' : 'por su pared'}.</p>}
         {view === 'kitchen' && (
           <div className="overlay top">
             <Chip label="Abrir todo" on={open} set={setOpen} />

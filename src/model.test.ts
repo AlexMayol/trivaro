@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { defaultKitchen, defaultRoom as room, defaultTop as top, makeCabinet, makeOpening, PRESETS, zone } from './catalog.ts'
+import { snapMove } from './store.ts'
 import { assemblySteps, buildOpening, buildParts, buildWorktops, cutList, extents, findSlot, findWarnings, hardwareList, resolveZones, toCsv, wallPieces, worktopRuns } from './model.ts'
 
 test('the ready-made kitchen has no clashes and forms three worktops', () => {
@@ -126,4 +127,18 @@ test('door and window parts are valid, with leaves inside the opening', () => {
         assert.equal(new Set(parts.map((p) => p.id)).size, parts.length)
         for (const p of parts.filter((q) => q.motion)) assert.ok(p.pos[0] - p.size[0] / 2 >= 0 && p.pos[0] + p.size[0] / 2 <= o.w)
       }
+})
+
+test('dragging snaps to neighbours and goes round what is in the way', () => {
+  const bare = { ...room, openings: [] }
+  const a = makeCabinet('door', { wall: 'free', x: 1000, z: 2000 }) // 600 wide
+  const b = makeCabinet('door', { wall: 'free', x: 2500, z: 2000 })
+  const to = (x: number, z = 2000) => snapMove([a, b], b, bare, x, z)
+  assert.deepEqual(to(1630, 2020), { x: 1600, z: 2000 }) // close: joins the row
+  assert.deepEqual(to(2103), { x: 2100, z: 2000 }) // far: 10 mm grid
+  assert.deepEqual(to(1350), { x: 1600, z: 2000 }) // on top, right half
+  assert.deepEqual(to(700), { x: 400, z: 2000 }) // past the middle: other side
+  assert.deepEqual(to(99999, -500), { x: bare.w - 600, z: 0 }) // stays in the room
+  const w = makeCabinet('door', { x: 0 }), v = makeCabinet('door', { x: 2000 })
+  assert.deepEqual(snapMove([w, v], v, bare, 100, 999), { x: 600, z: 0 }) // wall units keep to their wall
 })
