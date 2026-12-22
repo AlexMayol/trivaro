@@ -61,6 +61,7 @@ export interface Cabinet {
   bodyFinish: Finish
   plinthColor: string
   handle: { type: HandleType; color: string; length: number }
+  price?: number | null // euros, as entered; empty until someone sets it
 }
 
 export type RoomWall = 'back' | 'left' | 'right' | 'front'
@@ -79,6 +80,7 @@ export interface Opening {
   glass: boolean
   color: string
   finish: Finish
+  price?: number | null // euros, as entered; empty until someone sets it
 }
 
 export interface Room {
@@ -86,7 +88,7 @@ export interface Room {
   front: boolean // whether the entrance side is closed by a wall
   openings: Opening[]
 }
-export interface Worktop { t: number; overhang: number; color: string; finish: 'stone' | 'wood' | 'matte'; splash: number }
+export interface Worktop { t: number; overhang: number; color: string; finish: 'stone' | 'wood' | 'matte'; splash: number; price?: number | null }
 
 export type Motion =
   | { type: 'hinge'; axis: 'x' | 'y'; pivot: V3; angle: number }
@@ -113,6 +115,15 @@ export interface Part {
   front?: boolean // hidden by "sin frentes"
   cut?: { material: string; edges: string; edgeMm: number }
   hw?: { name: string; n: number }
+}
+
+const money = new Intl.NumberFormat('es', { style: 'currency', currency: 'EUR', useGrouping: 'always' })
+export const euros = (v: number) => money.format(v)
+
+/** Sum of every price entered, and how many cabinets still have none. */
+export function budget(cabinets: Cabinet[], room: Room, top: Worktop) {
+  const cents = [...cabinets, ...room.openings, top].reduce((s, i) => s + Math.round((i.price ?? 0) * 100), 0)
+  return { total: cents / 100, missing: cabinets.filter((c) => c.price == null).length }
 }
 
 export const GAP = 3 // reveal between fronts

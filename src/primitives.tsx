@@ -8,7 +8,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import type { Part, Shape, Surface } from './model.ts'
 
 export interface Item { key: string; owner: string; part: Part; base: THREE.Matrix4; step: number }
-export interface Pose { open: number; explode: number; step: number | null; highlight: ReadonlySet<string> | null }
+export interface Pose { open: number; explode: number; step: number | null; highlight: ReadonlySet<string> | null; instant?: boolean }
 
 const R = 0.01
 const cyl = (axis: Shape) => {
@@ -168,7 +168,7 @@ function Batch({ shape, surface, items, pose, onPick, onOpen, onHover, onGrab }:
 
   useFrame((_, dt) => {
     if (!dirty.current) return
-    const k = reduceMotion.matches ? 1 : 1 - Math.exp(-Math.min(dt, 1 / 30) * 9)
+    const k = reduceMotion.matches || pose.instant ? 1 : 1 - Math.exp(-Math.min(dt, 1 / 30) * 9)
     const rest = geometry.getAttribute('aRest') as THREE.InstancedBufferAttribute
     const list: Item[] = []
     let moving = false

@@ -1,15 +1,20 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import type { Finish } from './model.ts'
 
+export const Price = ({ value, onChange }: { value?: number | null; onChange: (price: number | null) => void }) =>
+  <Num label="Precio" optional value={value ?? null} max={1000000} unit="€" placeholder="Sin precio" onChange={onChange} />
+
 /** Commits while typing if the value is in range; clamps on blur. */
 export function Num({ label, value, onChange, min = 0, max = 10000, unit = 'mm', placeholder, optional }: {
   label: string; value: number | null; onChange: (v: number | null) => void
   min?: number; max?: number; unit?: string; placeholder?: string; optional?: boolean
 }) {
   const id = useId()
-  const [text, setText] = useState(value == null ? '' : String(Math.round(value * 10) / 10))
+  const k = unit === '€' ? 100 : 10
+  const shown = value == null ? '' : String(Math.round(value * k) / k)
+  const [text, setText] = useState(shown)
   const [focus, setFocus] = useState(false)
-  useEffect(() => { if (!focus) setText(value == null ? '' : String(Math.round(value * 10) / 10)) }, [value, focus])
+  useEffect(() => { if (!focus) setText(shown) }, [shown, focus])
   const n = text.trim() === '' ? NaN : Number(text)
   const bad = focus && !(optional && text === '') && !(n >= min && n <= max)
   return (
@@ -17,7 +22,7 @@ export function Num({ label, value, onChange, min = 0, max = 10000, unit = 'mm',
       <label htmlFor={id}>{label}</label>
       <span className={`num${bad ? ' bad' : ''}`}>
         <input
-          id={id} type="number" inputMode="decimal" value={text} min={min} max={max} placeholder={placeholder} aria-invalid={bad}
+          id={id} type="number" step="any" inputMode="decimal" value={text} min={min} max={max} placeholder={placeholder} aria-invalid={bad}
           onFocus={() => setFocus(true)}
           onChange={(e) => {
             setText(e.target.value)

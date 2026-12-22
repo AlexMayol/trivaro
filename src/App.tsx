@@ -1,10 +1,11 @@
 import { Canvas } from '@react-three/fiber'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { KIND_LABEL, makeCabinet, PRESETS } from './catalog.ts'
-import { Num, Pick } from './fields.tsx'
+import { Num, Pick, Price } from './fields.tsx'
 import { describe, describeOpening, Inspector, LIMITS, OpeningForm, RoomForm, WALLS } from './Inspector.tsx'
-import { assemblySteps, buildParts, cutList, findSlot, findWarnings, hardwareList, openingCodes, toCsv, type Cabinet, type Kind, type Wall } from './model.ts'
+import { assemblySteps, budget, buildParts, cutList, euros, findSlot, findWarnings, hardwareList, openingCodes, toCsv, type Cabinet, type Kind, type Wall } from './model.ts'
 import { Plan } from './Plan.tsx'
+import { Report } from './Report.tsx'
 import { CabinetScene, KitchenScene, Lights } from './scenes.tsx'
 import { codes, useStore, type View } from './store.ts'
 
@@ -27,7 +28,10 @@ export function App() {
   const opening = room.openings.find((o) => o.id === selected) ?? null
   const code = useMemo(() => new Map([...codes(cabinets), ...openingCodes(room.openings)]), [cabinets, room.openings])
   const warnings = useMemo(() => findWarnings(cabinets, room), [cabinets, room])
+  const { total, missing } = useMemo(() => budget(cabinets, room, top), [cabinets, room, top])
   const [adding, setAdding] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const closeReport = useCallback(() => setExporting(false), [])
   // Small screens show one side panel at a time, next to the viewer. Wide layouts ignore this.
   const [sheet, setSheet] = useState<'list' | 'panel' | null>(null)
   const followSelection = () => setSheet((v) => (v === 'list' ? 'panel' : v))
@@ -46,7 +50,7 @@ export function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement
-      if (el.matches('input:not([type=checkbox]):not([type=range]), textarea, select') || document.querySelector('dialog[open]')) return
+      if (el.matches('input:not([type=checkbox]):not([type=range]), textarea, select') || document.querySelector('dialog[open], .report')) return
       if ((e.metaKey || e.ctrlKey) && e.key === 'z') { e.preventDefault(); useStore.getState().undo() }
       if (e.key === 'Escape' && useStore.getState().view !== 'parts') useStore.getState().select(null)
     }
@@ -72,7 +76,7 @@ export function App() {
   const openParts3D = (id: string) => { s.select(id); s.setView('parts') }
 
   return (
-    <div className="app" data-sheet={sheet ?? 'none'}>
+    <div className="app" data-sheet={sheet ?? 'none'} inert={exporting}>
       <header>
         <h1>Taller de cocinas</h1>
         <nav aria-label="Vistas">
@@ -81,11 +85,13 @@ export function App() {
         <div className="row end">
           <button disabled={!s.past.length} onClick={s.undo}>Deshacer</button>
           <button className="wide-only" disabled={!cabinets.length} onClick={exportAll}>Exportar despiece</button>
+          <button className="wide-only" disabled={!cabinets.length} onClick={() => setExporting(true)}>Exportar PDF</button>
         </div>
       </header>
 
       <aside className="list" aria-label="Muebles">
         <button className="primary" onClick={() => setAdding(true)}>Añadir mueble</button>
+        <p className="total">Total del proyecto <b>{euros(total)}</b>{missing > 0 && <small>{missing} {missing === 1 ? 'mueble' : 'muebles'} sin precio</small>}</p>
         {warnings.length > 0 && (
           <ul className="warnings" role="status">
             {warnings.slice(0, 5).map((w) => <li key={w.text + w.ids}><button onClick={() => s.select(w.ids[0])}>{w.text}</button></li>)}
@@ -100,7 +106,7 @@ export function App() {
               {list.map((c) => (
                 <button key={c.id} className="cab" aria-pressed={c.id === selected} onClick={() => { s.select(c.id === selected && !inParts && !sheet ? null : c.id); followSelection() }} onDoubleClick={() => openParts3D(c.id)}>
                   <i style={{ background: c.zones.every((z) => z.type === 'open') ? c.bodyColor : c.frontColor }} />
-                  <span><b>{code.get(c.id)}</b> {c.name}<small>{describe(c)}</small></span>
+                  <span><b>{code.get(c.id)}</b> {c.name}<small>{describe(c)}{c.price != null && <><br />{euros(c.price)}</>}</small></span>
                   {warnings.some((w) => w.ids.includes(c.id)) && <em title="Tiene avisos">!</em>}
                 </button>
               ))}
@@ -112,7 +118,7 @@ export function App() {
           {room.openings.map((o) => (
             <button key={o.id} className="cab" aria-pressed={o.id === selected} onClick={() => { if (inParts) s.setView('kitchen'); s.select(o.id === selected && !sheet ? null : o.id); followSelection() }}>
               <i style={{ background: o.type === 'window' ? '#cfe2ec' : o.color }} />
-              <span><b>{code.get(o.id)}</b> {WALL_NAME[o.wall]}<small>{describeOpening(o, room)}</small></span>
+              <span><b>{code.get(o.id)}</b> {WALL_NAME[o.wall]}<small>{describeOpening(o, room)}{o.price != null && <><br />{euros(o.price)}</>}</small></span>
               {warnings.some((w) => w.ids.includes(o.id)) && <em title="Tiene avisos">!</em>}
             </button>
           ))}
@@ -123,6 +129,7 @@ export function App() {
         </section>
         {!cabinets.length && <p className="hint">La cocina está vacía. Añade el primer mueble con sus medidas.</p>}
         <button className="small-only" disabled={!cabinets.length} onClick={exportAll}>Exportar despiece de la cocina</button>
+        <button className="small-only" disabled={!cabinets.length} onClick={() => setExporting(true)}>Exportar PDF</button>
       </aside>
 
       <main data-view={view}>
@@ -218,6 +225,7 @@ export function App() {
         <button className="primary" onClick={() => setAdding(true)}>Añadir</button>
       </div>
       {adding && <AddDialog onClose={() => setAdding(false)} />}
+      {exporting && <Report onClose={closeReport} />}
     </div>
   )
 }
@@ -319,6 +327,7 @@ function AddDialog({ onClose }: { onClose: () => void }) {
           <Num label="Alto" value={draft.h} min={lim.h[0]} max={lim.h[1]} onChange={(h) => setDraft({ ...draft, h: h! })} />
           <Num label="Fondo" value={draft.d} min={lim.d[0]} max={lim.d[1]} onChange={(d) => setDraft({ ...draft, d: d! })} />
           <Pick label="Ubicación" value={wall} options={WALLS} onChange={setWall} />
+          <Price value={draft.price} onChange={(price) => setDraft({ ...draft, price })} />
         </div>
         <p className={`hint${slot ? '' : ' warn'}`}>{slot
           ? 'Se coloca en el primer sitio libre. Después puedes moverlo en la planta.'

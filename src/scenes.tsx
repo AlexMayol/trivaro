@@ -47,9 +47,9 @@ function partsOf(c: Cabinet, t: number) {
 
 const NO_HIGHLIGHT = null
 
-export function KitchenScene({ cabinets, room, top, selected, open, showTop, showWall, onSelect, onOpen, onMove }: {
+export function KitchenScene({ cabinets, room, top, selected, open, showTop, showWall, instant, onSelect, onOpen, onMove }: {
   cabinets: Cabinet[]; room: Room; top: Worktop; selected: string | null; open: boolean
-  showTop: boolean; showWall: boolean; onSelect: (id: string | null) => void; onOpen: (id: string) => void
+  showTop: boolean; showWall: boolean; instant?: boolean; onSelect: (id: string | null) => void; onOpen: (id: string) => void
   onMove: (id: string, x: number, z: number) => void
 }) {
   const [hover, setHover] = useState<string | null>(null)
@@ -71,7 +71,7 @@ export function KitchenScene({ cabinets, room, top, selected, open, showTop, sho
     }
     return out
   }, [cabinets, room, top, showTop, showWall])
-  const pose = useMemo<Pose>(() => ({ open: open ? 1 : 0, explode: 0, step: null, highlight: NO_HIGHLIGHT }), [open])
+  const pose = useMemo<Pose>(() => ({ open: open ? 1 : 0, explode: 0, step: null, highlight: NO_HIGHLIGHT, instant }), [open, instant])
 
   const { grab, dragging } = useCabinetDrag(cabinets, room, onMove)
   useEffect(() => {
@@ -298,9 +298,9 @@ function boxEdges(x: number, y: number, z: number): V3[] {
 
 // ───────────────────────────── exploded view of one cabinet
 
-export function CabinetScene({ cabinet: c, explode, open, hideFronts, numbers, step, highlight, onPick }: {
+export function CabinetScene({ cabinet: c, explode, open, hideFronts, numbers, step, highlight, instant, onPick }: {
   cabinet: Cabinet; explode: number; open: boolean; hideFronts: boolean; numbers: boolean
-  step: number | null; highlight: ReadonlySet<string> | null; onPick: (partId: string | null) => void
+  step: number | null; highlight: ReadonlySet<string> | null; instant?: boolean; onPick: (partId: string | null) => void
 }) {
   const e = extents(c)
   const fov = useFov(PARTS_FOV)
@@ -314,7 +314,7 @@ export function CabinetScene({ cabinet: c, explode, open, hideFronts, numbers, s
     const order = assemblySteps(c, all).map((s) => s.key)
     return parts.map((part): Item => ({ key: part.id, owner: part.parent ?? part.id, part, base, step: order.indexOf(part.step) }))
   }, [c, all, parts, base])
-  const pose = useMemo<Pose>(() => ({ open: open ? 1 : 0, explode, step, highlight }), [open, explode, step, highlight])
+  const pose = useMemo<Pose>(() => ({ open: open ? 1 : 0, explode, step, highlight, instant }), [open, explode, step, highlight, instant])
   const at = (p: Part): V3 => {
     const k = step == null ? explode : 0
     return [0, 1, 2].map((i) => (p.pos[i] + p.explode[i] * k - (i === 0 ? e.w / 2 : i === 2 ? e.d / 2 : 0)) * MM) as V3
@@ -325,7 +325,7 @@ export function CabinetScene({ cabinet: c, explode, open, hideFronts, numbers, s
     const no = new Map(rows.flatMap((r) => r.ids.map((id) => [id, r.no] as const)))
     return parts.filter((p) => no.has(p.id)).map((p) => ({ p, no: no.get(p.id)! }))
   }, [rows, parts])
-  const focus = highlight && !open ? parts.filter((p) => highlight.has(p.id) && p.cut).slice(0, 1) : []
+  const focus = highlight && !open && step == null ? parts.filter((p) => highlight.has(p.id) && p.cut).slice(0, 1) : []
   const resting = step == null && explode < 0.02 && !open && !focus.length
 
   return (
@@ -339,7 +339,7 @@ export function CabinetScene({ cabinet: c, explode, open, hideFronts, numbers, s
         <shadowMaterial opacity={0.16} />
       </mesh>
       {numbers && step == null && explode > 0.15 && labels.map(({ p, no }) => (
-        <Html key={p.id} position={at(p)} center zIndexRange={[5, 0]}>
+        <Html key={p.id} userData={{ label: String(no) }} position={at(p)} center zIndexRange={[5, 0]}>
           <button className={`balloon${highlight?.has(p.id) ? ' on' : ''}`} onClick={() => onPick(p.id)} aria-label={`Pieza ${no}, ${p.name}`}>{no}</button>
         </Html>
       ))}
@@ -381,7 +381,7 @@ function PartDims({ size, at }: { size: V3; at: V3 }) {
       {lines.map(({ a, b, v }, i) => (
         <group key={i}>
           <Line points={[a, b]} color="#2456c4" lineWidth={1.6} depthTest={false} raycast={() => null} />
-          <Html position={[(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]} center zIndexRange={[8, 6]}>
+          <Html userData={{ label: String(Math.round(v * 10) / 10), dim: true }} position={[(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]} center zIndexRange={[8, 6]}>
             <span className="dim3d">{Math.round(v * 10) / 10}</span>
           </Html>
         </group>

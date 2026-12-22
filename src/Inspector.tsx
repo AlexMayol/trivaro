@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { FRONT_SWATCHES, HANDLE_SWATCHES, KIND_LABEL, TOP_SWATCHES, ZONE_LABEL, zone } from './catalog.ts'
-import { Check, Num, Pick, Section, Swatches } from './fields.tsx'
+import { Check, Num, Pick, Price, Section, Swatches } from './fields.tsx'
 import { extents, findSlot, resolveZones, type Cabinet, type Finish, type Opening, type Room, type RoomWall, type Rot, type Wall, type Worktop, type Zone, type ZoneType } from './model.ts'
 import { useStore } from './store.ts'
 
@@ -20,6 +20,7 @@ export function Inspector({ c }: { c: Cabinet }) {
         <label htmlFor="cab-name">Nombre</label>
         <input id="cab-name" value={c.name} maxLength={60} onChange={(ev) => set({ name: ev.target.value })} />
       </div>
+      <div className="wide"><Price value={c.price} onChange={(price) => set({ price })} /></div>
 
       <Section title="Medidas">
         <div className="grid3">
@@ -211,6 +212,7 @@ export function RoomForm() {
           <Num label="Vuelo frontal" value={top.overhang} min={0} max={400} onChange={(v) => setTop({ overhang: v! })} />
           <Num label="Alto del aplacado" value={top.splash} min={0} max={1500} onChange={(v) => setTop({ splash: v! })} />
         </div>
+        <Price value={top.price} onChange={(price) => setTop({ price })} />
       </Section>
       <button onClick={reset}>Volver a la cocina de ejemplo</button>
       <p className="hint">Puedes deshacer este cambio.</p>
@@ -226,6 +228,7 @@ export function OpeningForm({ o }: { o: Opening }) {
   const door = o.type === 'door'
   return (
     <>
+      <div className="wide"><Price value={o.price} onChange={(price) => set({ price })} /></div>
       <Section title="Medidas">
         <div className="grid3">
           <Num label="Ancho" value={o.w} min={door ? 500 : 300} max={door ? 2400 : 4000} onChange={(w) => set({ w: w! })} />

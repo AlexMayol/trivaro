@@ -6,7 +6,7 @@ import { codes, snapMove, snapOpening } from './store.ts'
 const WALL = WALL_T
 const INK = '#1c2829', BLUE = '#2456c4', MUTED = '#6d7b7c'
 
-function Dim({ a, b, axis, at, text, color = BLUE, size = 82 }: { a: number; b: number; axis: 'x' | 'y'; at: number; text?: string; color?: string; size?: number }) {
+export function Dim({ a, b, axis, at, text, color = BLUE, size = 82 }: { a: number; b: number; axis: 'x' | 'y'; at: number; text?: string; color?: string; size?: number }) {
   if (Math.abs(b - a) < 1) return null
   const m = (a + b) / 2
   const label = text ?? String(Math.round(b - a))
@@ -25,10 +25,10 @@ function Dim({ a, b, axis, at, text, color = BLUE, size = 82 }: { a: number; b: 
   )
 }
 
-type Span = [start: number, end: number, code: string]
+export type Span = [start: number, end: number, code: string]
 
 /** Dimension chain with every start and end along a wall, gaps included. */
-function Chain({ spans, len, axis, at }: { spans: Span[]; len: number; axis: 'x' | 'y'; at: number }) {
+export function Chain({ spans, len, axis, at }: { spans: Span[]; len: number; axis: 'x' | 'y'; at: number }) {
   const cuts = [...new Set([0, len, ...spans.flatMap(([s, e]) => [s, e])].map(Math.round))].filter((v) => v >= 0 && v <= len).sort((a, b) => a - b)
   return cuts.slice(1).map((b, i) => {
     const a = cuts[i]
@@ -37,15 +37,21 @@ function Chain({ spans, len, axis, at }: { spans: Span[]; len: number; axis: 'x'
   })
 }
 
-export function Plan({ cabinets, room, top, selected, onSelect, onOpen, onMove, onMoveOpening }: {
-  cabinets: Cabinet[]; room: Room; top: Worktop; selected: string | null
-  onSelect: (id: string | null) => void; onOpen: (id: string) => void; onMove: (id: string, x: number, z: number) => void
-  onMoveOpening: (id: string, x: number) => void
+/** Largest usual drawing scale (1:n) at which w × h mm fits in a box of paper mm. */
+export const scaleFor = (w: number, h: number, maxW: number, maxH: number) =>
+  [5, 10, 15, 20, 25, 30, 40, 50, 75, 100].find((n) => w / n <= maxW && h / n <= maxH) ?? 200
+
+const noop = () => {}
+export function Plan({ cabinets, room, top, selected = null, onSelect = noop, onOpen = noop, onMove = noop, onMoveOpening = noop, print }: {
+  cabinets: Cabinet[]; room: Room; top: Worktop; selected?: string | null
+  onSelect?: (id: string | null) => void; onOpen?: (id: string) => void; onMove?: (id: string, x: number, z: number) => void
+  onMoveOpening?: (id: string, x: number) => void
+  print?: { lower: boolean; upper: boolean } // drawing to scale on paper, without controls
 }) {
   const svg = useRef<SVGSVGElement>(null!)
-  const [layers, setLayers] = useState({ lower: true, upper: true, dims: true, swings: true })
+  const [layers, setLayers] = useState({ lower: true, upper: true, dims: true, swings: true, ...print })
   const hasRight = cabinets.some((c) => c.wall === 'right') || room.openings.some((o) => o.wall === 'right')
-  const home = useMemo(() => ({ x: -880, y: -1180, w: room.w + 880 + (hasRight ? 760 : 260), h: room.d + 1530 + (room.front ? 200 : 0) }), [room.w, room.d, room.front, hasRight])
+  const home = useMemo(() => (print ? { x: -800, y: -900, w: room.w + 800 + (hasRight ? 500 : 200), h: room.d + 1100 + (room.front ? 200 : 0) } : { x: -880, y: -1180, w: room.w + 880 + (hasRight ? 760 : 260), h: room.d + 1530 + (room.front ? 200 : 0) }), [room.w, room.d, room.front, hasRight, !print])
   const [box, setBox] = useState(home)
   useEffect(() => setBox(home), [home])
   const drag = useRef<{ id: string | null; px: number; py: number; x: number; z: number; tap?: { id: string | null; x: number; y: number } } | null>(null)
@@ -56,6 +62,7 @@ export function Plan({ cabinets, room, top, selected, onSelect, onOpen, onMove, 
 
   // React attaches wheel listeners as passive, so zoom needs a native one
   useEffect(() => {
+    if (print) return
     const el = svg.current
     const wheel = (e: WheelEvent) => {
       e.preventDefault()
@@ -68,7 +75,7 @@ export function Plan({ cabinets, room, top, selected, onSelect, onOpen, onMove, 
     }
     el.addEventListener('wheel', wheel, { passive: false })
     return () => el.removeEventListener('wheel', wheel)
-  }, [])
+  }, [print])
 
   const down = (e: React.PointerEvent, c: { id: string; x: number; z?: number } | null) => {
     if (e.button) return
@@ -149,11 +156,13 @@ export function Plan({ cabinets, room, top, selected, onSelect, onOpen, onMove, 
 
   const free = visible.filter((c) => c.wall === 'free')
   const sel = cabinets.find((c) => c.id === selected)
+  const n = scaleFor(home.w, home.h, 186, 225)
 
   return (
-    <div className="plan">
+    <div className={print ? undefined : 'plan'}>
       <svg
         ref={svg} viewBox={`${box.x} ${box.y} ${box.w} ${box.h}`} role="img" aria-label="Planta de la cocina con medidas en milímetros"
+        style={print && { width: `${home.w / n}mm` }}
         onPointerDown={(e) => down(e, null)} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
       >
         <defs>
@@ -185,13 +194,13 @@ export function Plan({ cabinets, room, top, selected, onSelect, onOpen, onMove, 
           </g>
         )}
       </svg>
-      <div className="overlay top">
+      {print ? <p className="caption">Escala 1:{n}. Medidas en mm.</p> : <><div className="overlay top">
         {([['lower', 'Bajos y columnas'], ['upper', 'Altos'], ['swings', 'Aperturas'], ['dims', 'Cotas']] as const).map(([k, label]) => (
           <label key={k} className="chip"><input type="checkbox" checked={layers[k]} onChange={(e) => setLayers({ ...layers, [k]: e.target.checked })} />{label}</label>
         ))}
         <button className="chip" onClick={() => setBox(home)}>Encuadrar</button>
       </div>
-      <p className="overlay note">Medidas en mm. <span className="mouse">Arrastra muebles, puertas y ventanas para moverlos.</span><span className="touch">Toca una pieza para elegirla y arrástrala. Pellizca para ampliar.</span></p>
+      <p className="overlay note">Medidas en mm. <span className="mouse">Arrastra muebles, puertas y ventanas para moverlos.</span><span className="touch">Toca una pieza para elegirla y arrástrala. Pellizca para ampliar.</span></p></>}
     </div>
   )
 }
@@ -281,10 +290,10 @@ function Label({ c, room, code, on }: { c: Cabinet; room: Room; code: string; on
   const [cx, cy] = [f.x0 + w / 2, f.z0 + h / 2]
   const fs = Math.min(88, (turn ? h : w) / 5)
   return (
-    <g transform={`translate(${cx} ${upper ? cy : cy + 10})${turn ? ' rotate(-90)' : ''}`} textAnchor="middle" fill={on ? BLUE : INK} stroke="#fff" strokeWidth={14} paintOrder="stroke" pointerEvents="none">
+    <g transform={`translate(${cx} ${upper ? cy - 50 : cy + 10})${turn ? ' rotate(-90)' : ''}`} textAnchor="middle" fill={on ? BLUE : INK} stroke="#fff" strokeWidth={14} paintOrder="stroke" pointerEvents="none">
         <text fontSize={fs * 1.15} fontWeight={600} y={upper ? -4 : 0}>{code}</text>
         <text fontSize={fs * 0.84} y={fs}>{Math.round(e.w)} × {Math.round(e.d)}</text>
-        {!upper && <text fontSize={fs * 0.84} y={fs * 1.95}>alto {Math.round(e.h)}</text>}
+        <text fontSize={fs * 0.84} y={fs * 1.95}>alto {Math.round(e.h)}</text>
     </g>
   )
 }

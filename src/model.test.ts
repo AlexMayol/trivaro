@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { defaultKitchen, defaultRoom as room, defaultTop as top, makeCabinet, makeOpening, PRESETS, zone } from './catalog.ts'
 import { snapMove } from './store.ts'
-import { assemblySteps, buildOpening, buildParts, buildWorktops, cutList, extents, findSlot, findWarnings, hardwareList, resolveZones, toCsv, wallPieces, worktopRuns } from './model.ts'
+import { assemblySteps, budget, buildOpening, buildParts, buildWorktops, cutList, extents, findSlot, findWarnings, hardwareList, resolveZones, toCsv, wallPieces, worktopRuns } from './model.ts'
 
 test('the ready-made kitchen has no clashes and forms three worktops', () => {
   const k = defaultKitchen()
@@ -141,4 +141,11 @@ test('dragging snaps to neighbours and goes round what is in the way', () => {
   assert.deepEqual(to(99999, -500), { x: bare.w - 600, z: 0 }) // stays in the room
   const w = makeCabinet('door', { x: 0 }), v = makeCabinet('door', { x: 2000 })
   assert.deepEqual(snapMove([w, v], v, bare, 100, 999), { x: 600, z: 0 }) // wall units keep to their wall
+})
+
+test('the budget adds cabinets, openings and worktop to the cent', () => {
+  const cabs = [makeCabinet('door', { price: 0.1 }), makeCabinet('door', { price: 0.2 }), makeCabinet('door'), makeCabinet('door', { price: 0 })]
+  const r = { ...room, openings: [makeOpening('door', { price: 320.55 })] }
+  assert.deepEqual(budget(cabs, r, { ...top, price: 1000 }), { total: 1320.85, missing: 1 })
+  assert.deepEqual(budget([], { ...room, openings: [] }, top), { total: 0, missing: 0 })
 })

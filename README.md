@@ -16,5 +16,6 @@ npm run build
 - `src/catalog.ts`: muebles predefinidos, colores y cocina de ejemplo. Para añadir un tipo de mueble, agrega una entrada a `PRESETS`.
 - `src/primitives.tsx`: una `InstancedMesh` por forma y material, con render bajo demanda.
 - `src/scenes.tsx`: escena de la cocina y del despiece. `src/Plan.tsx`: planta en SVG.
+- `src/Report.tsx`: informe completo para «Guardar como PDF» del navegador. `src/studio.tsx` hace las fotos 3D en un lienzo oculto y `src/drawings.tsx` dibuja alzados y secciones a escala a partir de `buildParts`.
 - `src/styles.css`: por debajo de 820 px de ancho o 500 px de alto cambia al diseño móvil, con un panel junto al visor.
 - `src/store.ts`: estado con deshacer, guardado en `localStorage`.
